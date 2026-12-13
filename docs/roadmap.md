@@ -8,7 +8,7 @@ its code exists. Update the Status column as phases land.
 | 0 | **Foundation:** one repository, tests, automatic checks, no secrets | A fresh copy builds and passes tests with one command | Done (12 Dec 2026) |
 | 1 | **Gateway:** endpoint, API keys, a logged reason per route | Existing coding tools work through it unchanged, under load | In progress |
 | 2 | **Compute pool:** agent, coordinator, enrolment, model delivery, health | Several machines answer as one endpoint; unplugging one loses no other request; a laptop in use is left alone | In progress |
-| 3 | **Evals from real code**, run on the pool when idle | A repeatable eval on three real repos where a strong model clearly beats a weak one | In progress |
+| 3 | **Evals from real code**, run on the pool when idle | A repeatable eval on three real repos where a strong model clearly beats a weak one | In progress: engine merged (13 Dec 2026), first real runs under way |
 | 4 | **Routing and placement on evidence** | On held-back tasks, routed traffic matches frontier-only quality at a measured lower cost | Not started |
 | 5 | **Company controls:** single sign-on, roles, budgets, audit log, rules for which machines may see which repos | A security reviewer's checklist passes | Not started |
 | 6 | **Made to sell:** admin console, signed installers, rollout through device-management tools, licence keys, offline install, docs | An outsider installs it from the docs alone | Not started |
@@ -25,7 +25,7 @@ gateway work they touch has landed.
 | 1a | Config, storage, API keys, the server shell, limits, health, the route record | Done |
 | 1b | Backends, same-protocol relay with streaming, routing policy, fallback, reasons | Done |
 | 1c | Translation between the two inbound protocols, both directions, with streaming and tool calls | Done |
-| 1d | Proof: official client libraries and a real coding tool through the gateway, a load test, a security review | In progress: client libraries pass in all four client-and-backend combinations; the coding tool, load test and security review are under way |
+| 1d | Proof: official client libraries and a real coding tool through the gateway, a load test, a security review | In progress. Done: both client libraries pass in all four client-and-backend combinations; a real coding tool completes a tool loop through the gateway; an independent security review found seven problems and all are fixed and re-tested. Left: load numbers |
 
 ## What the prototype already showed
 
