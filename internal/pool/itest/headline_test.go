@@ -279,3 +279,27 @@ func TestRisingWaitAddsReplica(t *testing.T) {
 		t.Errorf("replicas after load = %d, want 2", n)
 	}
 }
+
+// A machine that dies while idle leaves stale tunnels behind; the requests
+// that pick one are retried on another machine and never fail.
+func TestRequestsNotStartedOnADeadMachineAreRetried(t *testing.T) {
+	c := newCluster(t, func(p *config.Pool) {
+		p.MachineTimeout = config.Duration(5 * time.Second) // the coordinator has not noticed yet
+		p.Models = []config.PoolModel{{Name: "m1", MinReplicas: 2, MaxReplicas: 2}}
+	})
+	a := c.join("a", agentOpts{approve: true})
+	c.join("b", agentOpts{approve: true})
+	c.startGateway()
+	waitFor(t, 10*time.Second, "two ready replicas", func() bool { return c.readyCount("m1") == 2 })
+	a.stop()
+	rs := c.fire(10, true, 0)
+	for _, r := range rs {
+		if r.status != 200 || !r.complete {
+			t.Fatalf("request failed: %d %q", r.status, r.body)
+		}
+	}
+	if c.co.Retries() == 0 {
+		t.Fatal("no request picked the dead machine; the retry was not exercised")
+	}
+	t.Logf("%d requests retried on another machine, none failed", c.co.Retries())
+}

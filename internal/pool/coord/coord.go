@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/flightway01/songbird/internal/config"
@@ -78,6 +79,8 @@ type Coordinator struct {
 	waiting  map[string]map[*int]time.Time
 	longWait map[string]time.Time // last time a request for a model waited past scale_up_wait
 	closed   bool
+
+	retries atomic.Int64
 
 	stop context.CancelFunc
 	wg   sync.WaitGroup

@@ -91,9 +91,16 @@ func (c *Coordinator) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		tried[t.m.id] = true
 		lastErr = err
+		if attempt == 0 {
+			c.retries.Add(1)
+		}
 	}
 	return nil, lastErr
 }
+
+// Retries is how many requests were tried again on another machine after
+// the first failed before answering.
+func (c *Coordinator) Retries() int64 { return c.retries.Load() }
 
 // pick takes an idle tunnel on the ready machine with the fewest requests
 // in flight. With every ready machine at its slot limit it waits, up to
