@@ -1,0 +1,25 @@
+# Build output
+bin/
+dist/
+
+# Coverage
+coverage.out
+*.coverprofile
+
+# Local runtime data
+data/
+*.db
+*.db-wal
+*.db-shm
+.songbird/
+
+# Environment files (keep the example)
+.env
+.env.*
+!.env.example
+
+# Node
+node_modules/
+
+# OS
+.DS_Store

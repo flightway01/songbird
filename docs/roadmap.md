@@ -1,0 +1,48 @@
+# Roadmap
+
+Songbird is built in phases. A phase is done only when its "done when" line has been shown to hold, not when
+its code exists. Update the Status column as phases land.
+
+| # | Builds | Done when | Status |
+|---|---|---|---|
+| 0 | **Foundation:** one repository, tests, automatic checks, no secrets | A fresh copy builds and passes tests with one command | In progress |
+| 1 | **Gateway:** endpoint, API keys, a logged reason per route | Existing coding tools work through it unchanged, under load | Not started |
+| 2 | **Compute pool:** agent, coordinator, enrolment, model delivery, health | Several machines answer as one endpoint; unplugging one loses no other request; a laptop in use is left alone | Not started |
+| 3 | **Evals from real code**, run on the pool when idle | A repeatable eval on three real repos where a strong model clearly beats a weak one | Not started |
+| 4 | **Routing and placement on evidence** | On held-back tasks, routed traffic matches frontier-only quality at a measured lower cost | Not started |
+| 5 | **Company controls:** single sign-on, roles, budgets, audit log, rules for which machines may see which repos | A security reviewer's checklist passes | Not started |
+| 6 | **Made to sell:** admin console, signed installers, rollout through device-management tools, licence keys, offline install, docs | An outsider installs it from the docs alone | Not started |
+| 7 | **Pilot** | The pilot team keeps using it | Not started |
+
+Phases 2 and 3 can run side by side once 1 is done.
+
+## Phase 1 in slices
+
+| Slice | Contents |
+|---|---|
+| 1a | Config, storage, API keys, the server shell, limits, health, the route record |
+| 1b | Backends, same-protocol relay with streaming, routing policy, fallback, reasons |
+| 1c | Translation between the two inbound protocols, both directions, with streaming and tool calls |
+| 1d | Proof: official client libraries and a real coding tool through the gateway, a load test, a security review |
+
+## What the prototype already showed
+
+`prototype/` is the first, single-laptop version of the idea. Its real run is in
+`prototype/sample-run/README.md`. Four findings carry into the phases above:
+
+- **A fallback must never pick a model that passed nothing.** (Phase 4)
+- **Speed is a routing input.** A correct answer in 90 seconds is not the same as one in 2. (Phases 3 and 4)
+- **Four tasks per cell is too few.** One answer moves a score by 25 points. (Phase 3)
+- **Keyword matching misreads requests.** Which repo and which kind of task must come from stronger signals. (Phase 4)
+
+## Outside the code
+
+These are company processes. The code prepares for them and cannot deliver them: an outside security test,
+SOC 2, support cover, and code-signing certificates for the installers.
+
+## Needed along the way
+
+- **Hardware for pool testing (Phase 2):** at least two machines, one with a real GPU if possible.
+- **A frontier-model key or sign-in (Phases 1 and 4):** until one is available, the frontier leg is tested
+  against a stand-in only, and every document that mentions it must say so.
+- **Docker (Phase 3):** for sealed eval containers.

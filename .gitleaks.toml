@@ -1,0 +1,7 @@
+# gitleaks configuration for `make secrets`.
+# Start from the default rule set; add allowlist entries only when a real
+# false positive appears, keep each one narrow, and explain it here.
+title = "songbird"
+
+[extend]
+useDefault = true
