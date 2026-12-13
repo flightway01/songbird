@@ -1,0 +1,8 @@
+# Songbird
+
+Songbird is a model router for companies, made by FlightWay.
+Agents read the company's repos, and a test is built from that code.
+Each model the company can use is scored on that test.
+Each incoming AI task is then routed to a model that passed.
+The company's own pooled machines come first; a frontier model is used when no local model passed.
+Songbird is pre-launch and has no customers yet. FlightWay is looking for pilot teams.
