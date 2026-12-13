@@ -1,0 +1,97 @@
+# Songbird evals configuration (example).
+#
+# The evals engine builds checkable tasks from your own repositories, scores
+# each model on them, and writes the gateway's routing table:
+#
+#   songbird eval build     --config songbird-evals.yaml   # verified tasks per repo
+#   songbird eval selfcheck --config songbird-evals.yaml   # proves the grader
+#   songbird eval run       --config songbird-evals.yaml --model small
+#   songbird eval scores    --config songbird-evals.yaml
+#   songbird eval table     --config songbird-evals.yaml --gateway-config songbird.yaml
+#
+# Task kinds:
+#   build     a tested function's body is removed; the model writes it; the
+#             repo's own tests decide. Kept only if the tests fail with the
+#             body stubbed.
+#   verify    one small bug is planted in a tested function; the model returns
+#             the fixed function; the tests decide. Kept only if the tests fail
+#             with the bug in.
+#   research  a multiple-choice question about the code (which function calls
+#             X, which does F call, which type has every method of interface
+#             I), answered from the syntax tree. This is a PROXY for
+#             understanding a codebase, graded on the letter chosen.
+#
+# Model-written code runs only in a throwaway copy, in a sandbox (macOS:
+# sandbox-exec, no network, writes only inside the copy, home directory
+# unreadable except the toolchain and module cache). Linux isolation is a
+# later phase; there, only --unsafe-no-sandbox works, and it warns.
+#
+# The company's code excerpts and model replies stay under data_dir. Nothing
+# prints them.
+#
+# Relative paths resolve against this file's directory.
+
+data_dir: "./songbird-evals"
+# Task choice and the tuning/held-back split follow from the seed.
+seed: 1
+# Held-back tasks are for a later phase's final check; nothing tunes on them.
+held_back_percent: 30
+
+repos:
+  # name is what the gateway's x-songbird-repo hint carries.
+  - name: payments-api
+    path: "../payments-api"      # inside a git work tree; the committed HEAD is used
+    lang: go                     # go | node (plain ES modules tested with node --test)
+    exclude: ["vendor/", "internal/generated/"]
+    max_units: 120               # units verified per repo (chosen by seed)
+    max_research: 60
+
+endpoints:
+  # In production: the Songbird gateway, with an API key from the environment.
+  - id: gateway
+    base_url: "http://127.0.0.1:8080/v1"
+    key_env: SONGBIRD_EVAL_KEY
+
+# In order of preference: cheapest first. The table picks the first own or
+# rented model that clears every bar, otherwise the frontier target below.
+# call is the model name sent to the endpoint (<backend>/<model> through the
+# gateway); target defaults to call split at its first "/". Backend and model
+# names must match the gateway's config: the gateway applies a table cell
+# only when its target is one the matched rule already allows.
+models:
+  - name: small
+    endpoint: gateway
+    call: "local/small-coder"
+    where: own                   # own | rented | frontier
+  - name: rented
+    endpoint: gateway
+    call: "rented/mid-coder"
+    where: rented
+    # extra: {reasoning_effort: "none"}   # merged into every request body
+
+frontier: {backend: frontier, model: "frontier-model"}
+
+bars:
+  pass_rate: 0.8      # at least this share of tasks passed
+  lower_bound: 0.6    # and the low end of the 95% Wilson interval at least this
+  min_tasks: 20       # on at least this many tasks
+
+# The largest median model time each kind may take.
+time_budget:
+  build: 120s
+  verify: 120s
+  research: 60s
+
+run:
+  concurrency: 1      # model calls at once
+  timeout: 180s       # per task
+  max_tokens: 2048
+  temperature: 0
+
+sandbox:
+  concurrency: 4      # test runs at once
+  test_timeout: 120s
+  output_cap: 65536   # bytes of test output kept
+  # Lets tests use 127.0.0.1 (tests that start a local server). It also lets
+  # them reach any other service on this machine, so it is off by default.
+  allow_loopback: false
