@@ -21,11 +21,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/flightway01/songbird/internal/backend"
 	"github.com/flightway01/songbird/internal/config"
 	"github.com/flightway01/songbird/internal/gateway/apierr"
 	"github.com/flightway01/songbird/internal/keys"
 	"github.com/flightway01/songbird/internal/record"
+	"github.com/flightway01/songbird/internal/routing"
 	"github.com/flightway01/songbird/internal/store"
+	"github.com/flightway01/songbird/internal/version"
 )
 
 // Server-level timeouts. There is no write timeout because responses stream;
@@ -54,6 +57,10 @@ type Options struct {
 	Records  *record.Writer
 	Logger   *slog.Logger
 	Handlers Handlers
+	// Router and Backends turn on the relay for every model endpoint whose
+	// Handlers field is nil. Without them those endpoints answer 501.
+	Router   *routing.Router
+	Backends *backend.Set
 	// Now is the clock; time.Now when nil.
 	Now func() time.Time
 }
@@ -66,6 +73,8 @@ type Server struct {
 	records  *record.Writer
 	logger   *slog.Logger
 	handlers Handlers
+	router   *routing.Router
+	backends *backend.Set
 	now      func() time.Time
 
 	rate     *rateLimiter
@@ -86,7 +95,12 @@ func New(o Options) (*Server, error) {
 		records:  o.Records,
 		logger:   o.Logger,
 		handlers: o.Handlers,
+		router:   o.Router,
+		backends: o.Backends,
 		now:      o.Now,
+	}
+	if (s.router == nil) != (s.backends == nil) {
+		return nil, errors.New("gateway: router and backends go together")
 	}
 	if s.logger == nil {
 		s.logger = slog.New(slog.DiscardHandler)
@@ -103,19 +117,22 @@ func New(o Options) (*Server, error) {
 // Handler returns the full middleware chain and routes.
 func (s *Server) Handler() http.Handler {
 	api := func(h http.Handler) http.Handler { return s.authenticate(s.rateLimit(s.concurrency(h))) }
-	orStub := func(h http.Handler) http.Handler {
-		if h == nil {
-			return http.HandlerFunc(notImplemented)
+	orRelay := func(h http.Handler, p apierr.Protocol, ep backend.Endpoint) http.Handler {
+		switch {
+		case h != nil:
+			return h
+		case s.router != nil:
+			return s.relayHandler(p, ep)
 		}
-		return h
+		return http.HandlerFunc(notImplemented)
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/healthz", method(http.MethodGet, http.HandlerFunc(s.healthz)))
 	mux.Handle("/readyz", method(http.MethodGet, http.HandlerFunc(s.readyz)))
 	mux.Handle("/v1/models", api(method(http.MethodGet, http.HandlerFunc(s.listModels))))
-	mux.Handle("/v1/chat/completions", api(method(http.MethodPost, orStub(s.handlers.ChatCompletions))))
-	mux.Handle("/v1/messages", api(method(http.MethodPost, orStub(s.handlers.Messages))))
-	mux.Handle("/v1/messages/count_tokens", api(method(http.MethodPost, orStub(s.handlers.CountTokens))))
+	mux.Handle("/v1/chat/completions", api(method(http.MethodPost, orRelay(s.handlers.ChatCompletions, apierr.OpenAI, backend.ChatCompletions))))
+	mux.Handle("/v1/messages", api(method(http.MethodPost, orRelay(s.handlers.Messages, apierr.Anthropic, backend.Messages))))
+	mux.Handle("/v1/messages/count_tokens", api(method(http.MethodPost, orRelay(s.handlers.CountTokens, apierr.Anthropic, backend.CountTokens))))
 	mux.Handle("/", http.HandlerFunc(notFound))
 	return s.requestID(s.recover(s.record(s.limitBody(mux))))
 }
@@ -258,6 +275,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		"behind_tls_proxy", s.cfg.Server.BehindTLSProxy,
 		"backends", len(s.cfg.Backends),
 		"rules", len(s.cfg.Routing.Rules),
+		"routing_table", s.cfg.Routing.TableFile != "",
 		"key_cache_ttl", s.cfg.Limits.KeyCacheTTL.String(),
 	)
 
@@ -296,9 +314,19 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
 		return fmt.Errorf("open route record: %w", err)
 	}
 	defer recs.Close()
+	table, err := routing.LoadTable(cfg.Routing.TableFile, cfg)
+	if err != nil {
+		return err
+	}
+	backends, err := backend.NewSet(backend.Options{Config: cfg, UserAgent: "songbird/" + version.Get().Version})
+	if err != nil {
+		return err
+	}
+	defer backends.CloseIdle()
 	v := keys.NewVerifier(st, keys.VerifierOptions{CacheTTL: cfg.Limits.KeyCacheTTL.D(), Logger: logger})
 	defer v.Close()
-	srv, err := New(Options{Config: cfg, Store: st, Verifier: v, Records: recs, Logger: logger})
+	srv, err := New(Options{Config: cfg, Store: st, Verifier: v, Records: recs, Logger: logger,
+		Router: routing.New(cfg, table), Backends: backends})
 	if err != nil {
 		return err
 	}

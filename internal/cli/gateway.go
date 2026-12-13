@@ -15,6 +15,7 @@ import (
 	"github.com/flightway01/songbird/internal/config"
 	"github.com/flightway01/songbird/internal/gateway"
 	"github.com/flightway01/songbird/internal/keys"
+	"github.com/flightway01/songbird/internal/routing"
 	"github.com/flightway01/songbird/internal/store"
 )
 
@@ -86,7 +87,12 @@ func runConfig(_ context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "songbird config check: unexpected argument %q\n", pos[0])
 		return ExitUsage
 	}
-	if _, ok := loadConfig("config check", *path, stderr); !ok {
+	cfg, ok := loadConfig("config check", *path, stderr)
+	if !ok {
+		return ExitError
+	}
+	if _, err := routing.LoadTable(cfg.Routing.TableFile, cfg); err != nil {
+		fmt.Fprintf(stderr, "songbird config check: %v\n", err)
 		return ExitError
 	}
 	fmt.Fprintln(stdout, "ok")

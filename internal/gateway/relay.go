@@ -1,0 +1,351 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/flightway01/songbird/internal/backend"
+	"github.com/flightway01/songbird/internal/gateway/apierr"
+	"github.com/flightway01/songbird/internal/record"
+	"github.com/flightway01/songbird/internal/routing"
+)
+
+// Route headers, set on every routed response before the first body byte.
+const (
+	HeaderBackend = "x-songbird-backend"
+	HeaderModel   = "x-songbird-model"
+	HeaderRule    = "x-songbird-rule"
+	HeaderReason  = "x-songbird-reason"
+)
+
+// Hint headers a client may send.
+const (
+	HeaderRepo = "x-songbird-repo"
+	HeaderTask = "x-songbird-task"
+)
+
+// Error classes added by the relay.
+const (
+	errNoRoute        = "no_route"
+	errBackendDown    = "backend_unavailable"
+	errBackendTimeout = "backend_first_byte_timeout"
+	errRedirect       = "backend_redirect"
+	errBackendRead    = "backend_read_error"
+	errTooLarge       = "backend_response_too_large"
+	errStreamIdle     = "stream_idle_timeout"
+	errStreamBroken   = "backend_stream_error"
+	errTranslation    = "translation_not_implemented"
+)
+
+// streamBufSize is how much is read from a backend stream at a time; every
+// read is written and flushed at once.
+const streamBufSize = 32 << 10
+
+// relay serves one model endpoint: parse just enough, decide, try targets,
+// and pass the answer through.
+type relay struct {
+	s        *Server
+	protocol apierr.Protocol
+	endpoint backend.Endpoint
+}
+
+func (s *Server) relayHandler(p apierr.Protocol, ep backend.Endpoint) http.Handler {
+	return &relay{s: s, protocol: p, endpoint: ep}
+}
+
+func (h *relay) fail(w http.ResponseWriter, r *http.Request, class string, kind apierr.Kind, msg string) {
+	record.From(r.Context()).SetError(class)
+	apierr.Write(w, h.protocol, kind, msg)
+}
+
+func (h *relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	rec := record.From(r.Context())
+	raw, ok := ReadBody(w, r)
+	if !ok {
+		return
+	}
+	body, err := backend.ParseBody(raw)
+	if err != nil {
+		h.fail(w, r, record.ErrBadRequest, apierr.InvalidRequest, err.Error())
+		return
+	}
+	rec.ModelAsked = record.Clip(body.Model)
+	rec.Streaming = body.Stream && h.endpoint != backend.CountTokens
+	task, err := routing.ParseTask(r.Header.Get(HeaderTask))
+	if err != nil {
+		h.fail(w, r, record.ErrBadRequest, apierr.InvalidRequest, "x-songbird-task must be build, verify or research")
+		return
+	}
+	key, _ := KeyFrom(r.Context())
+	repo := r.Header.Get(HeaderRepo)
+	if repo == "" {
+		repo = key.DefaultRepo
+	}
+	repo = record.Clip(repo)
+	rec.Repo, rec.Task = repo, task
+
+	dec, err := h.s.router.Decide(routing.Request{
+		Protocol: h.protocol.String(), Model: body.Model, KeyID: key.ID, Team: key.Team,
+		Repo: repo, Task: task, Streaming: rec.Streaming,
+	})
+	if err != nil {
+		h.fail(w, r, errNoRoute, apierr.NotFound, fmt.Sprintf("no route for model %q", record.Clip(body.Model)))
+		return
+	}
+	rec.Rule, rec.Reason = dec.Rule, dec.Reason
+	h.attempt(w, r, dec, body)
+}
+
+// order lists the targets to try. Without fallback only the first is
+// tried, resting or not. With fallback, resting backends go to the end, so
+// they are skipped while another target is allowed but still tried last.
+func (h *relay) order(dec routing.Decision) []routing.Target {
+	if !dec.Fallback {
+		return dec.Targets[:1]
+	}
+	var up, resting []routing.Target
+	for _, t := range dec.Targets {
+		if h.s.backends.Resting(t.Backend.ID) {
+			resting = append(resting, t)
+		} else {
+			up = append(up, t)
+		}
+	}
+	return append(up, resting...)
+}
+
+// restedBefore names the resting backends that the policy would have tried
+// before t, so the reason says why they were passed over.
+func (h *relay) restedBefore(dec routing.Decision, t routing.Target) []string {
+	if !dec.Fallback {
+		return nil
+	}
+	var out []string
+	for _, d := range dec.Targets {
+		if d.Name() == t.Name() {
+			break
+		}
+		if h.s.backends.Resting(d.Backend.ID) {
+			out = append(out, fmt.Sprintf("%s is resting after repeated failures, so %s answered", d.Backend.ID, t.Name()))
+		}
+	}
+	return out
+}
+
+// failure kinds for attempts that got no usable answer.
+type failure int
+
+const (
+	failConnect failure = iota
+	failTimeout
+	failStatus
+)
+
+// stopped handles an attempt cut short by the request's own context: the
+// client left (nothing to write) or the total time ran out (504).
+func (h *relay) stopped(w http.ResponseWriter, r *http.Request) {
+	if errors.Is(r.Context().Err(), context.DeadlineExceeded) {
+		h.fail(w, r, record.ErrTimeout, apierr.Timeout, fmt.Sprintf("request took longer than %s", h.s.cfg.Timeouts.Total))
+		return
+	}
+	record.From(r.Context()).SetError(record.ErrClientClosed)
+}
+
+func classify(err error) failure {
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		var op *net.OpError
+		if errors.As(err, &op) && op.Op == "dial" {
+			return failConnect
+		}
+		return failTimeout
+	}
+	return failConnect
+}
+
+func (h *relay) attempt(w http.ResponseWriter, r *http.Request, dec routing.Decision, body *backend.Body) {
+	rec := record.From(r.Context())
+	targets := h.order(dec)
+	var failed, fellFrom []string
+	last := failConnect
+	for i, t := range targets {
+		if t.Backend.Kind != h.protocol.String() {
+			h.translate(w, r, dec, t, failed, fellFrom)
+			return
+		}
+		client, _ := h.s.backends.Client(t.Backend.ID)
+		ctx, cancel := context.WithCancel(r.Context())
+		resp, err := client.Do(ctx, h.endpoint, body.WithModel(t.Model), r.Header)
+		if err != nil {
+			cancel()
+			if r.Context().Err() != nil {
+				h.stopped(w, r)
+				return
+			}
+			if errors.Is(err, backend.ErrRedirect) {
+				h.setRoute(w, rec, dec, t, dec.Reason)
+				h.fail(w, r, errRedirect, apierr.BadGateway, fmt.Sprintf("backend %s answered with a redirect, which is not followed", t.Backend.ID))
+				return
+			}
+			h.s.backends.Report(t.Backend.ID, false)
+			last = classify(err)
+			what := "could not be reached"
+			if last == failTimeout {
+				what = fmt.Sprintf("gave no first byte within %s", h.s.cfg.Timeouts.FirstByte)
+			}
+			failed = append(failed, fmt.Sprintf("%s %s", t.Name(), what))
+			fellFrom = append(fellFrom, t.Backend.ID)
+			continue
+		}
+		unavailable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
+		h.s.backends.Report(t.Backend.ID, !unavailable)
+		if unavailable && i < len(targets)-1 {
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+			cancel()
+			last = failStatus
+			failed = append(failed, fmt.Sprintf("%s answered %d", t.Name(), resp.StatusCode))
+			fellFrom = append(fellFrom, t.Backend.ID)
+			continue
+		}
+		reason := dec.Reason
+		if len(failed) > 0 {
+			reason = routing.FellBack(dec.Reason, failed, t)
+			rec.FellBackFrom = fellFrom
+		}
+		if rested := h.restedBefore(dec, t); len(rested) > 0 {
+			reason += "; " + strings.Join(rested, "; ")
+		}
+		h.setRoute(w, rec, dec, t, reason)
+		h.pass(w, r, resp, t, cancel)
+		return
+	}
+
+	// Every allowed target failed without an answer to pass on.
+	t := targets[len(targets)-1]
+	reason := fmt.Sprintf("%s; %s; no target left", dec.Reason, strings.Join(failed, "; "))
+	if len(fellFrom) > 1 {
+		rec.FellBackFrom = fellFrom[:len(fellFrom)-1]
+	}
+	h.setRoute(w, rec, dec, t, reason)
+	switch last {
+	case failTimeout:
+		h.fail(w, r, errBackendTimeout, apierr.Timeout, reason)
+	default:
+		h.fail(w, r, errBackendDown, apierr.BadGateway, reason)
+	}
+}
+
+// setRoute fills the route headers and the record's target fields.
+func (h *relay) setRoute(w http.ResponseWriter, rec *record.Record, dec routing.Decision, t routing.Target, reason string) {
+	hd := w.Header()
+	hd.Set(HeaderBackend, t.Backend.ID)
+	hd.Set(HeaderModel, routing.HeaderSafe(t.Model))
+	hd.Set(HeaderRule, dec.Rule)
+	hd.Set(HeaderReason, routing.HeaderSafe(reason))
+	rec.Backend, rec.BackendKind, rec.Where = t.Backend.ID, t.Backend.Kind, t.Backend.Where
+	rec.Model, rec.Reason = t.Model, reason
+}
+
+// translate is the seam for slice 1c: a target whose kind differs from the
+// client's protocol needs request, response and stream translation, which
+// does not exist yet.
+func (h *relay) translate(w http.ResponseWriter, r *http.Request, dec routing.Decision, t routing.Target, failed, fellFrom []string) {
+	rec := record.From(r.Context())
+	reason := dec.Reason
+	if len(failed) > 0 {
+		reason = routing.FellBack(dec.Reason, failed, t)
+		rec.FellBackFrom = fellFrom
+	}
+	h.setRoute(w, rec, dec, t, reason)
+	h.fail(w, r, errTranslation, apierr.NotImplemented,
+		fmt.Sprintf("the route leads to %s, an %s-style backend; translating from the %s style is not implemented yet",
+			t.Name(), t.Backend.Kind, h.protocol))
+}
+
+// pass relays a backend answer: buffered for an ordinary response, copied
+// read by read for an event stream.
+func (h *relay) pass(w http.ResponseWriter, r *http.Request, resp *http.Response, t routing.Target, cancel context.CancelFunc) {
+	defer cancel()
+	defer resp.Body.Close()
+	rec := record.From(r.Context())
+	rec.BackendStatus = resp.StatusCode
+	backend.CopyResponseHeaders(w.Header(), resp.Header)
+
+	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		limit := h.s.cfg.Limits.MaxResponseBytes
+		data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		if err != nil {
+			if r.Context().Err() != nil {
+				h.stopped(w, r)
+				return
+			}
+			h.s.backends.Report(t.Backend.ID, false)
+			h.fail(w, r, errBackendRead, apierr.BadGateway, fmt.Sprintf("backend %s broke off its response", t.Backend.ID))
+			return
+		}
+		if int64(len(data)) > limit {
+			h.fail(w, r, errTooLarge, apierr.BadGateway, fmt.Sprintf("backend response is larger than %d bytes", limit))
+			return
+		}
+		u := backend.UsageFromBody(data)
+		rec.TokensIn, rec.TokensOut = u.In, u.Out
+		w.WriteHeader(resp.StatusCode)
+		w.Write(data)
+		return
+	}
+
+	rec.Streaming = true
+	rc := http.NewResponseController(w)
+	w.WriteHeader(resp.StatusCode)
+	rc.Flush()
+	idle := h.s.cfg.Timeouts.StreamIdle.D()
+	var idleFired atomic.Bool
+	timer := time.AfterFunc(idle, func() { idleFired.Store(true); cancel() })
+	defer timer.Stop()
+	var sniff backend.StreamSniffer
+	buf := make([]byte, streamBufSize)
+	for {
+		n, err := resp.Body.Read(buf)
+		if n > 0 {
+			timer.Reset(idle)
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				cancel()
+				rec.SetError(record.ErrClientClosed)
+				break
+			}
+			if ferr := rc.Flush(); ferr != nil {
+				cancel()
+				rec.SetError(record.ErrClientClosed)
+				break
+			}
+			sniff.Write(buf[:n])
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			switch {
+			case errors.Is(r.Context().Err(), context.Canceled):
+				rec.SetError(record.ErrClientClosed)
+			case r.Context().Err() != nil:
+				rec.SetError(record.ErrTimeout)
+			case idleFired.Load():
+				rec.SetError(errStreamIdle)
+				h.s.backends.Report(t.Backend.ID, false)
+			default:
+				rec.SetError(errStreamBroken)
+				h.s.backends.Report(t.Backend.ID, false)
+			}
+			break
+		}
+	}
+	rec.TokensIn, rec.TokensOut = sniff.In, sniff.Out
+}

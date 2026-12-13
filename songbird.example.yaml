@@ -44,6 +44,12 @@ limits:
   # Verified keys are cached this long, so a revoked key stops working within
   # this window. "0s" turns the cache off.
   key_cache_ttl: 5s
+  max_response_bytes: 67108864      # 64 MB cap on a non-streamed backend response
+  # A backend that fails this many times in a row (cannot connect, no first
+  # byte in time, 429 or 5xx) is rested for backend_cooldown; traffic moves
+  # to the rule's other targets. A success clears the count.
+  backend_failures: 3
+  backend_cooldown: 30s
 
 timeouts:
   connect: 10s       # connecting to a backend
@@ -52,8 +58,11 @@ timeouts:
   total: 30m         # the whole request
 
 # Backends come only from this file; nothing in a request can name a URL.
-# base_url is the prefix the protocol paths are appended to
-# (".../chat/completions" for openai, ".../messages" for anthropic).
+# base_url is the prefix the protocol paths are appended to:
+#   openai:    base_url + "/chat/completions"     (so it usually ends in /v1)
+#   anthropic: base_url + "/v1/messages" and "/v1/messages/count_tokens"
+# A backend never receives the client's key; it gets only its own credential,
+# as "Authorization: Bearer" (openai) or "x-api-key" (anthropic).
 backends:
   # A model served on this machine through an OpenAI-style endpoint.
   - id: local
@@ -71,10 +80,12 @@ backends:
   # environment variable named here at start-up; the value is never logged.
   - id: frontier
     kind: anthropic
-    base_url: "https://api.anthropic.com/v1"
+    base_url: "https://api.anthropic.com"
     where: frontier
     models: ["claude-sonnet-4-5"]
     credential_env: "SONGBIRD_FRONTIER_KEY"
+    # Sent as anthropic-version only when the client sends none.
+    anthropic_version: "2026-10-21"
 
 routing:
   # May a key address "<backend>/<model>" directly, bypassing the rules?
@@ -100,6 +111,8 @@ routing:
       fallback: unavailable
       reason: "local first by policy (no eval evidence yet)"
 
-  # Optional routing table file (repo and task kind to target, with
-  # evidence). Empty means rules only.
+  # Optional routing table (JSON, version 1), loaded at start: repo and task
+  # kind to a target, with its evidence. When a request to "songbird" carries
+  # both x-songbird-repo and x-songbird-task and a cell matches, the cell's
+  # target goes first. Empty means rules only.
   table_file: ""

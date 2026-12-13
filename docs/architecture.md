@@ -135,13 +135,18 @@ Evals do not exist yet, so Phase 1 routes by written policy:
   an ordered list of targets and whether fallback is allowed.
 - **A routing table**, optional: a file mapping repo and task kind to a target with its evidence. Phase 3
   produces it. Until then the prototype's table can be converted and loaded, which is enough to demonstrate
-  routing on real scores.
+  routing on real scores. The table applies only when the client asked for `songbird`; a model the client
+  named itself is never swapped.
 - **A default rule.** If nothing matches and there is no default, the request is refused.
 
 Fallback moves to the next target only when the policy allows it, only for unavailability (cannot connect, no
 first byte in time, or a 429 or 5xx from the backend), and only before anything has been sent to the client.
 A 4xx or a refusal from a backend is returned as it is. A backend that keeps failing is rested for a cooling-off
 period and traffic moves on.
+
+When the last allowed target answers with a 429 or 5xx, that answer goes to the client as the backend sent it.
+The gateway writes its own 502 or 504 only when no target answered at all. A redirect from a backend is
+treated as a misconfiguration: it is refused and never followed, so a credential cannot travel to another host.
 
 The reason is written for a person. Examples:
 
@@ -165,7 +170,7 @@ SQLite in the data directory, behind an interface. Migrations are embedded and a
 ### Configuration
 
 One YAML file plus environment overrides. It never contains a secret, only the name of the environment
-variable or file that holds one. `songbird config check` validates a file without starting anything.
+variable or file that holds one. Relative paths in it resolve against the file's own directory. `songbird config check` validates a file without starting anything.
 
 The gateway listens on `127.0.0.1` unless told otherwise, and refuses a non-loopback address without TLS
 unless the operator states that a TLS-terminating proxy sits in front.
@@ -191,7 +196,8 @@ repo, task, rule, backend, backend kind, where it runs, model, reason, what it f
 backend status, time to first byte, total time, tokens in and out when the backend reports them, bytes in
 and out, and an error class.
 
-Never recorded: prompts, completions, tool arguments, key secrets, backend credentials.
+Never recorded: prompts, completions, tool arguments, key secrets, backend credentials. Health checks are not
+recorded either, so probes do not flood the log.
 
 ## Compute pool (Phase 2, planned)
 

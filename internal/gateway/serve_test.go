@@ -215,9 +215,18 @@ func TestTLS(t *testing.T) {
 
 func TestRun(t *testing.T) {
 	t.Parallel()
+	// A configured credential that is missing stops the start, naming the backend.
+	noCred := testCfg(t, func(c *config.Config) { c.Backends[1].CredentialEnv = "SONGBIRD_TEST_UNSET_VARIABLE" })
+	if err := Run(context.Background(), noCred, NewLogger(io.Discard, "info", "json")); err == nil ||
+		!strings.Contains(err.Error(), `backend "frontier"`) {
+		t.Errorf("missing credential: %v", err)
+	}
+	credFile := filepath.Join(t.TempDir(), "cred")
+	os.WriteFile(credFile, []byte("not-a-real-credential\n"), 0o600)
 	cfg := testCfg(t, func(c *config.Config) {
 		c.Server.Listen = "127.0.0.1:0"
 		c.Log.RouteRecord = filepath.Join(t.TempDir(), "route.jsonl")
+		c.Backends[1].CredentialEnv, c.Backends[1].CredentialFile = "", credFile
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	logs := &syncBuffer{}
@@ -236,6 +245,7 @@ func TestRun(t *testing.T) {
 	}
 
 	bad := testCfg(t, nil)
+	bad.Backends = bad.Backends[:1]
 	bad.Server.Listen = "256.0.0.1:1"
 	if err := Run(context.Background(), bad, NewLogger(io.Discard, "info", "json")); err == nil {
 		t.Error("Run on an impossible address succeeded")

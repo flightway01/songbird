@@ -15,11 +15,17 @@ var (
 	// so it is kept short and plain.
 	backendIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 	envNameRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	versionRe   = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$`)
 	ruleNameRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 )
 
 // normalize fills values a file may leave out.
 func (c *Config) normalize() {
+	for i := range c.Backends {
+		if c.Backends[i].Kind == KindAnthropic && c.Backends[i].AnthropicVersion == "" {
+			c.Backends[i].AnthropicVersion = DefaultAnthropicVersion
+		}
+	}
 	for i := range c.Routing.Rules {
 		if c.Routing.Rules[i].Fallback == "" {
 			c.Routing.Rules[i].Fallback = FallbackNone
@@ -82,6 +88,15 @@ func (c *Config) Validate() Errors {
 	}
 	if c.Limits.RequestsPerMinutePerKey <= 0 {
 		add("limits.requests_per_minute_per_key", "must be positive")
+	}
+	if c.Limits.MaxResponseBytes <= 0 {
+		add("limits.max_response_bytes", "must be positive")
+	}
+	if c.Limits.BackendFailures <= 0 {
+		add("limits.backend_failures", "must be positive")
+	}
+	if c.Limits.BackendCooldown < 0 {
+		add("limits.backend_cooldown", "must not be negative")
 	}
 	if c.Limits.KeyCacheTTL < 0 {
 		add("limits.key_cache_ttl", "must not be negative (0 turns the cache off)")
@@ -155,6 +170,11 @@ func (c *Config) Validate() Errors {
 				add(mp, "duplicate model %q", m)
 			}
 			mseen[m] = true
+		}
+		if b.AnthropicVersion != "" && b.Kind != KindAnthropic {
+			add(p+".anthropic_version", "only applies to anthropic backends")
+		} else if b.AnthropicVersion != "" && !versionRe.MatchString(b.AnthropicVersion) {
+			add(p+".anthropic_version", "%q is not a version string such as %q", b.AnthropicVersion, DefaultAnthropicVersion)
 		}
 		if b.CredentialEnv != "" && b.CredentialFile != "" {
 			add(p, "set credential_env or credential_file, not both")

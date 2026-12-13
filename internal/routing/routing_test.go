@@ -1,0 +1,219 @@
+package routing
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/flightway01/songbird/internal/config"
+)
+
+const cfgYAML = `
+backends:
+  - {id: local, kind: openai, base_url: "http://127.0.0.1:1/v1", where: own, models: [small, mid]}
+  - {id: frontier, kind: anthropic, base_url: "https://example.com", where: frontier, models: [big]}
+routing:
+  allow_direct: true
+  rules:
+    - name: pay-build
+      match: {model: songbird, team: pay, repo: payments-api, task: build}
+      targets: [{backend: frontier, model: big}]
+      reason: "no local model has passed build tasks in payments-api; using the frontier model"
+    - name: team-pay
+      match: {team: pay}
+      targets: [{backend: local, model: mid}]
+    - name: research
+      match: {task: research}
+      targets: [{backend: frontier, model: big}, {backend: local, model: small}]
+      fallback: unavailable
+      reason: "research goes to the frontier model"
+    - name: named
+      match: {model: fast}
+      targets: [{backend: local, model: small}]
+    - name: default
+      match: {model: songbird}
+      targets: [{backend: local, model: small}, {backend: frontier, model: big}]
+      fallback: unavailable
+      reason: "local first by policy (no eval evidence yet)"
+`
+
+func cfg(t *testing.T, mutate func(*config.Config)) *config.Config {
+	t.Helper()
+	c, err := config.Parse([]byte(cfgYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mutate != nil {
+		mutate(c)
+	}
+	if errs := c.Validate(); len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	return c
+}
+
+func names(d Decision) string {
+	var s []string
+	for _, t := range d.Targets {
+		s = append(s, t.Name())
+	}
+	return strings.Join(s, ",")
+}
+
+func TestRuleOrderAndMatchFields(t *testing.T) {
+	t.Parallel()
+	r := New(cfg(t, nil), nil)
+	cases := []struct {
+		req          Request
+		rule, target string
+		fallback     bool
+	}{
+		{Request{Model: "songbird"}, "default", "local/small,frontier/big", true},
+		{Request{Model: "songbird", Team: "pay", Repo: "payments-api", Task: "build"}, "pay-build", "frontier/big", false},
+		{Request{Model: "songbird", Team: "pay", Repo: "other", Task: "build"}, "team-pay", "local/mid", false},
+		{Request{Model: "anything", Team: "pay"}, "team-pay", "local/mid", false},
+		{Request{Model: "songbird", Task: "research"}, "research", "frontier/big,local/small", true},
+		{Request{Model: "fast"}, "named", "local/small", false},
+	}
+	for _, c := range cases {
+		d, err := r.Decide(c.req)
+		if err != nil {
+			t.Errorf("%+v: %v", c.req, err)
+			continue
+		}
+		if d.Rule != c.rule || names(d) != c.target || d.Fallback != c.fallback {
+			t.Errorf("%+v: got rule %s targets %s fallback %v", c.req, d.Rule, names(d), d.Fallback)
+		}
+	}
+	d, _ := r.Decide(Request{Model: "songbird"})
+	if d.Reason != `rule "default": local first by policy (no eval evidence yet)` {
+		t.Errorf("reason %q", d.Reason)
+	}
+	d, _ = r.Decide(Request{Model: "fast"})
+	if d.Reason != `rule "named": matched` {
+		t.Errorf("reason without text %q", d.Reason)
+	}
+	if _, err := r.Decide(Request{Model: "gpt-unknown"}); !errors.Is(err, ErrNoRoute) {
+		t.Errorf("unknown model: %v", err)
+	}
+}
+
+func TestDirect(t *testing.T) {
+	t.Parallel()
+	r := New(cfg(t, nil), nil)
+	d, err := r.Decide(Request{Model: "local/mid"})
+	if err != nil || d.Rule != RuleDirect || names(d) != "local/mid" || d.Fallback || !strings.HasPrefix(d.Reason, "direct:") {
+		t.Errorf("direct: %+v %v", d, err)
+	}
+	for _, m := range []string{"local/big", "nowhere/small", "local/"} {
+		if _, err := r.Decide(Request{Model: m}); !errors.Is(err, ErrNoRoute) {
+			t.Errorf("%s: %v", m, err)
+		}
+	}
+	off := New(cfg(t, func(c *config.Config) { c.Routing.AllowDirect = false }), nil)
+	if _, err := off.Decide(Request{Model: "local/mid"}); !errors.Is(err, ErrNoRoute) {
+		t.Errorf("direct while off: %v", err)
+	}
+}
+
+func TestParseTask(t *testing.T) {
+	t.Parallel()
+	for _, ok := range []string{"", "build", "verify", "research"} {
+		if _, err := ParseTask(ok); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"Build", "deploy", " build"} {
+		if _, err := ParseTask(bad); !errors.Is(err, ErrBadTask) {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+const tableJSON = `{"version":1,"generated":"2026-12-01T00:00:00Z","source":"prototype run",
+ "cells":[{"repo":"payments-api","task":"verify","target":{"backend":"local","model":"mid"},"evidence":"passed 9 of 10 verify tasks"}]}`
+
+func TestTable(t *testing.T) {
+	t.Parallel()
+	c := cfg(t, nil)
+	tab, err := ParseTable([]byte(tableJSON), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := New(c, tab)
+	// Hit: the cell's target first, then the rule's others (fallback allowed).
+	d, _ := r.Decide(Request{Model: "songbird", Repo: "payments-api", Task: "verify"})
+	if !d.Table || names(d) != "local/mid,local/small,frontier/big" ||
+		d.Reason != `table: passed 9 of 10 verify tasks (repo payments-api, task verify; rule "default")` {
+		t.Errorf("hit: %s %q", names(d), d.Reason)
+	}
+	// Miss: no repo, other task, or a named model.
+	for _, req := range []Request{
+		{Model: "songbird", Task: "verify"},
+		{Model: "songbird", Repo: "payments-api", Task: "build"},
+		{Model: "fast", Repo: "payments-api", Task: "verify"},
+	} {
+		if d, _ := r.Decide(req); d.Table {
+			t.Errorf("unexpected table hit for %+v", req)
+		}
+	}
+	// A rule without fallback keeps only the cell's target.
+	c2 := cfg(t, func(c *config.Config) { c.Routing.Rules[4].Fallback = config.FallbackNone })
+	tab2, _ := ParseTable([]byte(tableJSON), c2)
+	d, _ = New(c2, tab2).Decide(Request{Model: "songbird", Repo: "payments-api", Task: "verify"})
+	if names(d) != "local/mid" {
+		t.Errorf("no-fallback rule: %s", names(d))
+	}
+}
+
+func TestTableValidation(t *testing.T) {
+	t.Parallel()
+	c := cfg(t, nil)
+	bad := `{"version":2,"generated":"2026-12-01T00:00:00Z","source":"x","cells":[
+	 {"repo":"","task":"deploy","target":{"backend":"nowhere","model":"x"},"evidence":""},
+	 {"repo":"a","task":"build","target":{"backend":"local","model":"big"},"evidence":"e"},
+	 {"repo":"a","task":"build","target":{"backend":"local","model":"small"},"evidence":"e"}]}`
+	_, err := ParseTable([]byte(bad), c)
+	if err == nil {
+		t.Fatal("bad table accepted")
+	}
+	for _, w := range []string{"version: must be 1", "cells[0].repo", "cells[0].task", `cells[0].target.backend: no backend with id "nowhere"`,
+		"cells[0].evidence", `cells[1].target.model: backend "local" does not list model "big"`, "cells[2]: duplicate cell"} {
+		if !strings.Contains(err.Error(), w) {
+			t.Errorf("missing %q in:\n%v", w, err)
+		}
+	}
+	for _, b := range []string{`{"version":1,"generated":"2026-12-01T00:00:00Z","extra":1}`, `{"version":1}{}`, `[`, `{"version":1}`} {
+		if _, err := ParseTable([]byte(b), c); err == nil {
+			t.Errorf("accepted %s", b)
+		}
+	}
+	p := filepath.Join(t.TempDir(), "t.json")
+	os.WriteFile(p, []byte(tableJSON), 0o600)
+	if tab, err := LoadTable(p, c); err != nil || tab == nil {
+		t.Errorf("LoadTable: %v", err)
+	}
+	if tab, err := LoadTable("", c); err != nil || tab != nil {
+		t.Error("empty path should mean no table")
+	}
+	if _, err := LoadTable(p+".missing", c); err == nil {
+		t.Error("missing file accepted")
+	}
+}
+
+func TestHeaderSafeAndFellBack(t *testing.T) {
+	t.Parallel()
+	if got := HeaderSafe("a\r\nb\té"); got != "a??b??" {
+		t.Errorf("HeaderSafe = %q", got)
+	}
+	long := HeaderSafe(strings.Repeat("x", 2000))
+	if len(long) != MaxHeaderReason {
+		t.Errorf("len %d", len(long))
+	}
+	r := FellBack(`rule "default": local first`, []string{"local/small: could not connect"}, Target{Backend: config.Backend{ID: "frontier"}, Model: "big"})
+	if r != `rule "default": local first; local/small: could not connect; fell back to frontier/big` {
+		t.Errorf("FellBack = %q", r)
+	}
+}

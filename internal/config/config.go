@@ -44,6 +44,10 @@ const (
 	WhereFrontier = "frontier"
 )
 
+// DefaultAnthropicVersion is sent to anthropic backends when neither the
+// client nor the config names a version.
+const DefaultAnthropicVersion = "2026-10-21"
+
 // Fallback policies for a rule.
 const (
 	FallbackNone        = "none"
@@ -94,6 +98,12 @@ type Limits struct {
 	MaxConcurrentPerKey     int      `yaml:"max_concurrent_per_key"`
 	RequestsPerMinutePerKey int      `yaml:"requests_per_minute_per_key"`
 	KeyCacheTTL             Duration `yaml:"key_cache_ttl"`
+	// MaxResponseBytes caps a non-streamed backend response.
+	MaxResponseBytes int64 `yaml:"max_response_bytes"`
+	// BackendFailures consecutive availability failures rest a backend for
+	// BackendCooldown.
+	BackendFailures int      `yaml:"backend_failures"`
+	BackendCooldown Duration `yaml:"backend_cooldown"`
 }
 
 // Timeouts apply to backend calls and to the whole request.
@@ -114,6 +124,9 @@ type Backend struct {
 	CredentialEnv  string   `yaml:"credential_env"`
 	CredentialFile string   `yaml:"credential_file"`
 	AllowInsecure  bool     `yaml:"allow_insecure"`
+	// AnthropicVersion is sent as anthropic-version to an anthropic backend
+	// when the client sent none. Only valid on anthropic backends.
+	AnthropicVersion string `yaml:"anthropic_version"`
 }
 
 // HasCredential reports whether the backend names a credential source.
@@ -188,6 +201,9 @@ func Default() *Config {
 			MaxConcurrentPerKey:     16,
 			RequestsPerMinutePerKey: 600,
 			KeyCacheTTL:             Duration(5 * time.Second),
+			MaxResponseBytes:        64 << 20,
+			BackendFailures:         3,
+			BackendCooldown:         Duration(30 * time.Second),
 		},
 		Timeouts: Timeouts{
 			Connect:    Duration(10 * time.Second),

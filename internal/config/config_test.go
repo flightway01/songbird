@@ -336,3 +336,33 @@ func TestHelpers(t *testing.T) {
 		t.Error("FieldError formatting")
 	}
 }
+
+func TestRelaySettings(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(writeFile(t, `
+backends:
+  - {id: an, kind: anthropic, base_url: "https://example.com", where: frontier, models: [a]}
+`), noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := cfg.Backend("an"); b.AnthropicVersion != DefaultAnthropicVersion {
+		t.Errorf("anthropic_version default = %q", b.AnthropicVersion)
+	}
+	if cfg.Limits.MaxResponseBytes != 64<<20 || cfg.Limits.BackendFailures != 3 || cfg.Limits.BackendCooldown.D() != 30*time.Second {
+		t.Errorf("relay limit defaults: %+v", cfg.Limits)
+	}
+	got := errorsOf(t, `
+limits: {max_response_bytes: 0, backend_failures: 0, backend_cooldown: -1s}
+backends:
+  - {id: a, kind: openai, base_url: "http://127.0.0.1/v1", where: own, models: [m], anthropic_version: "2026-10-21"}
+  - {id: b, kind: anthropic, base_url: "http://127.0.0.1", where: own, models: [m], anthropic_version: "bad version!"}
+`)
+	wantAll(t, got,
+		"limits.max_response_bytes: must be positive",
+		"limits.backend_failures: must be positive",
+		"limits.backend_cooldown: must not be negative",
+		"backends[0].anthropic_version: only applies to anthropic backends",
+		`backends[1].anthropic_version: "bad version!" is not a version string`,
+	)
+}
