@@ -91,6 +91,9 @@ func TestLoopMode(t *testing.T) {
 	if strings.Contains(LoopPrompt(bt), "return") || strings.Contains(rt.LoopPrompt, "```") {
 		t.Fatal("a loop prompt carries code")
 	}
+	if _, opts, _ := strings.Cut(rt.LoopPrompt, "Options:"); strings.Contains(opts, ".mjs") {
+		t.Errorf("loop options name files: %q", opts)
+	}
 
 	// Build: read, a bad call (told once), write the fix, run the tests, done.
 	fixed, err := e.Adapter.Splice([]byte(bt.Base), bt.Unit, bt.Original)
@@ -276,5 +279,16 @@ func TestOneSearch(t *testing.T) {
 	if oneSearch(question{subject: "sum", optIdent: []string{"mean", "clamp"}, answer: 0},
 		[]string{"export function mean(xs) {", "  return sum(xs) / xs.length;"}) {
 		t.Error("a call on its own line does not name the caller")
+	}
+}
+
+func TestFileGives(t *testing.T) {
+	q := question{subjectFile: "a.go", optFile: []string{"b.go", "a.go", "c.go"}, answer: 1}
+	if !q.fileGives() {
+		t.Error("the only option in the subject's file is the answer")
+	}
+	q.optFile[0] = "a.go"
+	if q.fileGives() {
+		t.Error("two options in the subject's file do not give it away")
 	}
 }

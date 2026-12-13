@@ -268,11 +268,20 @@ func Build(ctx context.Context, l Layout, o BuildOptions) (Manifest, []Task, err
 			Seed: o.Seed, Question: q.kind, Choices: q.choices, Answer: string(rune('A' + q.answer)),
 			Prompt: researchPrompt(ad.Fence(), q.text, q.context, q.choices),
 		}
+		if q.fileGives() {
+			m.Skipped["research (one-shot, kept): the option labels' file names give the answer"]++
+		}
 		if oneSearch(q, lines) {
 			t.OneSearch = true
 			m.Skipped["research (loop mode): one search for the subject answers it"]++
 		} else {
-			t.LoopPrompt = loopResearchPrompt(q.loopText, q.choices)
+			// Loop options are bare names: in the one-shot labels the file
+			// names alone often point at the answer.
+			var bare []string
+			for _, id := range q.optIdent {
+				bare = append(bare, "`"+id+"`")
+			}
+			t.LoopPrompt = loopResearchPrompt(q.loopText, bare)
 		}
 		out = append(out, t)
 	}

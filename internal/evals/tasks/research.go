@@ -22,6 +22,22 @@ type question struct {
 	loopText string
 	subject  string
 	optIdent []string
+	// subjectFile is the file the question names; optFile, each option's.
+	subjectFile string
+	optFile     []string
+}
+
+// fileGives reports whether the options' file names alone give the answer:
+// the right option is the only one in the file the question names. The
+// one-shot labels show files; the loop options do not.
+func (q question) fileGives() bool {
+	n, at := 0, -1
+	for i, f := range q.optFile {
+		if f == q.subjectFile {
+			n, at = n+1, i
+		}
+	}
+	return n == 1 && at == q.answer
 }
 
 const sourceCap = 60 // lines of a function shown as context
@@ -104,12 +120,13 @@ func research(idx lang.Index, rng *rand.Rand, limit int, keep func(file string) 
 		}
 		opts := append([]lang.Func{c}, wrong...)
 		rng.Shuffle(len(opts), func(i, j int) { opts[i], opts[j] = opts[j], opts[i] })
-		var ctx, choices, idents []string
+		var ctx, choices, idents, files []string
 		answer := -1
 		for i, o := range opts {
 			ctx = append(ctx, o.Source)
 			choices = append(choices, label(o))
 			idents = append(idents, o.Ident)
+			files = append(files, o.File)
 			if o.Ident == c.Ident {
 				answer = i
 			}
@@ -122,7 +139,7 @@ func research(idx lang.Index, rng *rand.Rand, limit int, keep func(file string) 
 			text:    fmt.Sprintf("Here are four functions from the repository. Which one calls `%s` (defined in %s)?", x.Ident, x.File),
 			context: ctx, choices: choices, answer: answer,
 			loopText: fmt.Sprintf("Which one of these repository functions calls `%s` (defined in %s) directly?", x.Ident, x.File),
-			subject:  x.Ident, optIdent: idents})
+			subject:  x.Ident, optIdent: idents, subjectFile: x.File, optFile: files})
 	}
 	// Which of these does F call?
 	for _, f := range funcs {
@@ -145,21 +162,22 @@ func research(idx lang.Index, rng *rand.Rand, limit int, keep func(file string) 
 			continue
 		}
 		var names []string
-		identOf := map[string]string{label(c): c.Ident}
+		byLabel := map[string]lang.Func{label(c): c}
 		for _, w := range wrong {
 			names = append(names, label(w))
-			identOf[label(w)] = w.Ident
+			byLabel[label(w)] = w
 		}
 		choices, answer := assemble(label(c), names)
-		var idents []string
+		var idents, files []string
 		for _, ch := range choices {
-			idents = append(idents, identOf[ch])
+			idents = append(idents, byLabel[ch].Ident)
+			files = append(files, byLabel[ch].File)
 		}
 		callee = append(callee, question{kind: "callee", key: "callee:" + f.Ident + ":" + c.Ident,
 			text:    fmt.Sprintf("Here is `%s` from %s. Which of the listed repository functions does it call directly?", f.Name, f.File),
 			context: []string{shown}, choices: choices, answer: answer,
 			loopText: fmt.Sprintf("Which one of these repository functions does `%s` (in %s) call directly?", f.Name, f.File),
-			subject:  f.Ident, optIdent: idents})
+			subject:  f.Ident, optIdent: idents, subjectFile: f.File, optFile: files})
 	}
 	// Which of these types implements interface I (by method names)?
 	for _, it := range idx.Ifaces {
@@ -201,11 +219,12 @@ func research(idx lang.Index, rng *rand.Rand, limit int, keep func(file string) 
 		opts := append([]lang.Type{c}, wrong...)
 		rng.Shuffle(len(opts), func(i, j int) { opts[i], opts[j] = opts[j], opts[i] })
 		ctx := []string{it.Source}
-		var choices, idents []string
+		var choices, idents, files []string
 		answer := -1
 		for i, o := range opts {
 			choices = append(choices, fmt.Sprintf("`%s` in %s", o.Name, o.File))
 			idents = append(idents, o.Name)
+			files = append(files, o.File)
 			ctx = append(ctx, "// methods of "+o.Name+"\n"+strings.Join(o.Sigs, "\n"))
 			if o.Name == c.Name && o.File == c.File {
 				answer = i
@@ -215,7 +234,7 @@ func research(idx lang.Index, rng *rand.Rand, limit int, keep func(file string) 
 			text:    fmt.Sprintf("Here is the interface `%s` from %s, followed by the methods of four types. Which type has every method the interface names?", it.Name, it.File),
 			context: ctx, choices: choices, answer: answer,
 			loopText: fmt.Sprintf("Which one of these types has every method that the interface `%s` (in %s) names?", it.Name, it.File),
-			subject:  it.Name, optIdent: idents})
+			subject:  it.Name, optIdent: idents, subjectFile: it.File, optFile: files})
 	}
 	for _, qs := range [][]question{caller, callee, impl} {
 		rng.Shuffle(len(qs), func(i, j int) { qs[i], qs[j] = qs[j], qs[i] })
