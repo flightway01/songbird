@@ -78,9 +78,11 @@ type Coordinator struct {
 	wake     chan struct{}          // closed and replaced on any change
 	waiting  map[string]map[*int]time.Time
 	longWait map[string]time.Time // last time a request for a model waited past scale_up_wait
+	lastBusy map[string]time.Time // start of each model's current quiet period
 	closed   bool
 
 	retries atomic.Int64
+	pinging atomic.Bool
 
 	stop context.CancelFunc
 	wg   sync.WaitGroup
@@ -116,7 +118,7 @@ func Start(ctx context.Context, o Options) (*Coordinator, error) {
 	c := &Coordinator{
 		cfg: o.Config, st: o.Store, ca: ca, log: o.Logger, now: o.Now,
 		machines: map[string]*machine{}, models: map[string]store.Model{}, conns: map[net.Conn]string{},
-		wake: make(chan struct{}), waiting: map[string]map[*int]time.Time{}, longWait: map[string]time.Time{},
+		wake: make(chan struct{}), waiting: map[string]map[*int]time.Time{}, longWait: map[string]time.Time{}, lastBusy: map[string]time.Time{},
 	}
 	if c.log == nil {
 		c.log = slog.New(slog.DiscardHandler)
@@ -274,6 +276,7 @@ func (c *Coordinator) loop(ctx context.Context) {
 	t := time.NewTicker(tick)
 	defer t.Stop()
 	lastSync := c.now()
+	lastPing := c.now()
 	for {
 		select {
 		case <-ctx.Done():
@@ -290,6 +293,15 @@ func (c *Coordinator) loop(ctx context.Context) {
 		c.expireLocked()
 		c.placeLocked()
 		c.mu.Unlock()
+		if c.now().Sub(lastPing) >= c.cfg.TunnelKeepAlive.D() && c.pinging.CompareAndSwap(false, true) {
+			lastPing = c.now()
+			c.wg.Add(1)
+			go func() {
+				defer c.wg.Done()
+				defer c.pinging.Store(false)
+				c.keepAlive()
+			}()
+		}
 	}
 }
 

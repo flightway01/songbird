@@ -24,6 +24,10 @@ const (
 	PathModels    = "/pool/v1/models/" // + sha256
 )
 
+// PathPing is answered by the agent itself on a tunnel (204, nothing
+// behind it), so the coordinator can check idle tunnels cheaply.
+const PathPing = "/_songbird/ping"
+
 // TunnelProtocol is the Upgrade token for a tunnel connection.
 const TunnelProtocol = "songbird-tunnel/1"
 

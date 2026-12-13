@@ -85,6 +85,8 @@ func testPool() config.Pool {
 	p.QueueWait = config.Duration(5 * time.Second)
 	p.ScaleUpWait = config.Duration(300 * time.Millisecond)
 	p.SafetyFactor = 1.2
+	p.TunnelKeepAlive = config.Duration(300 * time.Millisecond)
+	p.ScaleDownAfter = config.Duration(time.Hour)
 	p.Models = []config.PoolModel{{Name: "m1", MinReplicas: 3, MaxReplicas: 3}}
 	return p
 }
@@ -203,6 +205,7 @@ type agentOpts struct {
 	slots    int
 	interval time.Duration
 	tokens   int
+	via      string // dial the coordinator through this address
 	mutate   func(*agent.Options)
 }
 
@@ -218,7 +221,11 @@ func (c *cluster) join(name string, o agentOpts) *node {
 		c.t.Fatal(err)
 	}
 	dir := filepath.Join(c.dir, "agent-"+name)
-	if _, err := agent.Join(ctx, agent.JoinOptions{Coordinator: c.co.Addr(), Token: token, Pin: c.co.Pin(), DataDir: dir, Name: name, Class: o.class}); err != nil {
+	addr := c.co.Addr()
+	if o.via != "" {
+		addr = o.via
+	}
+	if _, err := agent.Join(ctx, agent.JoinOptions{Coordinator: addr, Token: token, Pin: c.co.Pin(), DataDir: dir, Name: name, Class: o.class}); err != nil {
 		c.t.Fatal(err)
 	}
 	return c.start(name, dir, o)

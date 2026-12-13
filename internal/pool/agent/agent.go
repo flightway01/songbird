@@ -53,6 +53,9 @@ type Options struct {
 	MaxEngineFailures int
 	// Heartbeat until the coordinator says otherwise; default 3s.
 	Heartbeat time.Duration
+	// IdleTunnelTimeout closes a tunnel with no request or keep-alive check
+	// for this long; default 30s (the coordinator checks every 5s).
+	IdleTunnelTimeout time.Duration
 	// EnginePorts is the loopback port range for engines; zero means any.
 	EnginePorts [2]int
 }
@@ -84,6 +87,9 @@ func (o *Options) defaults() {
 	}
 	if o.Heartbeat <= 0 {
 		o.Heartbeat = 3 * time.Second
+	}
+	if o.IdleTunnelTimeout <= 0 {
+		o.IdleTunnelTimeout = 30 * time.Second
 	}
 	if o.Presence == nil {
 		o.Presence = SystemPresence
@@ -208,7 +214,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer cancel()
 	a.runCtx = ctx
 	a.ln = newTunnelListener()
-	a.srv = &http.Server{Handler: a.proxyHandler(), ConnState: a.tunnelState, ErrorLog: slog.NewLogLogger(a.log.Handler(), slog.LevelDebug)}
+	// A tunnel the coordinator stops checking (it is gone without a word)
+	// is closed after IdleTunnelTimeout and replaced.
+	a.srv = &http.Server{Handler: a.proxyHandler(), ConnState: a.tunnelState, IdleTimeout: a.o.IdleTunnelTimeout, ErrorLog: slog.NewLogLogger(a.log.Handler(), slog.LevelDebug)}
 	a.wg.Add(3)
 	go func() { defer a.wg.Done(); a.srv.Serve(a.ln) }()
 	go func() { defer a.wg.Done(); a.tunnelLoop(ctx) }()

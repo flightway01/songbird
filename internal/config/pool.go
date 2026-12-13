@@ -48,6 +48,13 @@ type Pool struct {
 	// ScaleUpWait: when requests for a model wait longer than this, one more
 	// replica is placed on an idle eligible machine, up to max_replicas.
 	ScaleUpWait Duration `yaml:"scale_up_wait"`
+	// ScaleDownAfter: a model with more than min_replicas loses one replica
+	// (on a machine with nothing in flight) after this long with no request
+	// waiting past scale_up_wait; then the quiet period starts again.
+	ScaleDownAfter Duration `yaml:"scale_down_after"`
+	// TunnelKeepAlive is how often each idle tunnel is checked, so a dead one
+	// is noticed and replaced without a request having to find it.
+	TunnelKeepAlive Duration `yaml:"tunnel_keepalive"`
 	// SafetyFactor multiplies a model's file size to get the memory a
 	// machine needs to load it.
 	SafetyFactor float64 `yaml:"safety_factor"`
@@ -75,6 +82,8 @@ func DefaultPool() Pool {
 		Cooldown:          Duration(30 * time.Second),
 		QueueWait:         Duration(30 * time.Second),
 		ScaleUpWait:       Duration(2 * time.Second),
+		ScaleDownAfter:    Duration(10 * time.Minute),
+		TunnelKeepAlive:   Duration(5 * time.Second),
 		SafetyFactor:      1.3,
 		MaxReplicas:       3,
 	}
@@ -134,6 +143,7 @@ func (p Pool) validate(add func(path, format string, args ...any)) {
 		{"heartbeat_interval", p.HeartbeatInterval}, {"machine_timeout", p.MachineTimeout},
 		{"cert_ttl", p.CertTTL}, {"answer_timeout", p.AnswerTimeout}, {"cooldown", p.Cooldown},
 		{"queue_wait", p.QueueWait}, {"scale_up_wait", p.ScaleUpWait},
+		{"scale_down_after", p.ScaleDownAfter}, {"tunnel_keepalive", p.TunnelKeepAlive},
 	} {
 		if d.v <= 0 {
 			add("pool."+d.name, "must be positive")

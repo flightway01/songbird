@@ -110,12 +110,36 @@ func (c *Coordinator) placeLocked() {
 			replicas = append(replicas, m)
 			c.log.Info("pool: placing model", "model", name, "machine", m.id, "why", "below min_replicas")
 		}
-		if allReady && len(replicas) < pol.MaxReplicas && c.waitingTooLongLocked(name) {
+		busy := c.waitingTooLongLocked(name)
+		if _, seen := c.lastBusy[name]; busy || !seen {
+			c.lastBusy[name] = now
+		}
+		if allReady && len(replicas) < pol.MaxReplicas && busy {
 			if m := candidate(true); m != nil {
 				m.desired[name] = true
 				c.log.Info("pool: adding a replica", "model", name, "machine", m.id,
 					"why", "requests waited longer than "+c.cfg.ScaleUpWait.String())
 				delete(c.longWait, name)
+			}
+		}
+		// Scale down: after a quiet period, drop one replica above the
+		// minimum, from a machine with nothing in flight (laptops first, so
+		// people get their machines back), then start a new quiet period.
+		if len(replicas) > pol.MinReplicas && now.Sub(c.lastBusy[name]) >= c.cfg.ScaleDownAfter.D() {
+			var drop *machine
+			for _, m := range replicas {
+				if m.inFlight > 0 {
+					continue
+				}
+				if drop == nil || (m.status.Class == wire.ClassLaptop && drop.status.Class != wire.ClassLaptop) {
+					drop = m
+				}
+			}
+			if drop != nil {
+				delete(drop.desired, name)
+				c.lastBusy[name] = now
+				c.log.Info("pool: removing a replica", "model", name, "machine", drop.id,
+					"why", "no request waited longer than "+c.cfg.ScaleUpWait.String()+" for "+c.cfg.ScaleDownAfter.String())
 			}
 		}
 	}

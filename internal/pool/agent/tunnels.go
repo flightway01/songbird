@@ -215,6 +215,10 @@ func (a *Agent) proxyHandler() http.Handler {
 		},
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == wire.PathPing {
+			w.WriteHeader(http.StatusNoContent) // answered here; the engine is not involved
+			return
+		}
 		if r.Method != http.MethodPost || !allowedPaths[r.URL.Path] {
 			http.NotFound(w, r)
 			return
