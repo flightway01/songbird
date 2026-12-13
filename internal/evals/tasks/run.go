@@ -50,6 +50,8 @@ type Result struct {
 	Steps  int            `json:"steps,omitempty"`
 	Tools  map[string]int `json:"tools,omitempty"`
 	LoopMs int64          `json:"loop_ms,omitempty"`
+	// Transcript is the loop's conversation; data directory only.
+	Transcript []model.Message `json:"transcript,omitempty"`
 
 	// Slept counts attempts (model calls or test runs) thrown away and run
 	// again because the machine slept during them.
@@ -312,7 +314,7 @@ func runLoopTask(ctx context.Context, i int, t Task, o RunOptions, logf func(str
 	r.Steps, r.Tools, r.Finish = lo.Steps, lo.Tools, lo.Finish
 	r.PromptTokens, r.CompletionTokens = lo.PromptTokens, lo.CompletionTokens
 	r.ModelMs, r.LoopMs, r.GradeMs = lo.ModelTime.Milliseconds(), took.Milliseconds(), lo.Duration.Milliseconds()
-	r.Reply, r.Slept = lo.Final, slept+lo.Slept
+	r.Reply, r.Slept, r.Transcript = lo.Final, slept+lo.Slept, lo.Transcript
 	if lo.Backend != "" {
 		r.RoutedTo = lo.Backend + "/" + lo.Model
 	}

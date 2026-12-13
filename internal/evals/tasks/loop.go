@@ -188,10 +188,18 @@ func skipDir(name string) bool {
 }
 
 // walk visits the regular files under dir, sorted, as repo-relative paths.
+// A file path visits just that file, as grep would.
 func (tb *toolbox) walk(dir string, visit func(p string) bool) error {
 	fsys := tb.root.FS()
-	if fi, err := fs.Stat(fsys, dir); err != nil || !fi.IsDir() {
-		return toolErr("no such directory: %s", dir)
+	fi, err := fs.Stat(fsys, dir)
+	switch {
+	case err != nil:
+		return toolErr("no such file or directory: %s", dir)
+	case fi.Mode().IsRegular():
+		visit(dir)
+		return nil
+	case !fi.IsDir():
+		return toolErr("no such file or directory: %s", dir)
 	}
 	return fs.WalkDir(fsys, dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -412,6 +420,9 @@ type LoopOutcome struct {
 	Backend, Model   string
 	ModelErr         error // the endpoint failed or timed out
 	Final            string
+	// Transcript is the whole conversation, kept in the data directory
+	// with the result (it holds the company's code) for reading failures.
+	Transcript []model.Message
 }
 
 // ToolCaller is a model client that can offer tools.
@@ -425,8 +436,8 @@ var toolJSON = regexp.MustCompile(`(?s)^\s*(?:` + "```" + `(?:json)?\s*)?\{\s*"(
 
 // RunLoop runs one task in loop mode and grades it.
 func (e *Engine) RunLoop(ctx context.Context, t Task, c ToolCaller, call string, lim LoopLimits, temp float64,
-	extra map[string]any, headers map[string]string) LoopOutcome {
-	out := LoopOutcome{Tools: map[string]int{}}
+	extra map[string]any, headers map[string]string) (out LoopOutcome) {
+	out = LoopOutcome{Tools: map[string]int{}}
 	root, err := os.OpenRoot(e.Layout.Snapshot(e.Repo, e.Tree))
 	if err != nil {
 		out.Reason, out.Err = "error", err
@@ -451,6 +462,7 @@ func (e *Engine) RunLoop(ctx context.Context, t Task, c ToolCaller, call string,
 		}
 	}
 	msgs := []model.Message{{Role: "system", Content: LoopSystem}, {Role: "user", Content: LoopPrompt(t)}}
+	defer func() { out.Transcript = msgs }()
 	loopCtx := ctx
 	if lim.MaxTime > 0 {
 		var cancel context.CancelFunc

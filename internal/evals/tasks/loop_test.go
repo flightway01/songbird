@@ -247,6 +247,9 @@ func TestToolboxConfinement(t *testing.T) {
 	if !strings.Contains(res, "(920 more matches not shown") {
 		t.Errorf("search not capped: %.80q", res[len(res)-80:])
 	}
+	if res, _ := tb.call(ctx, "search", map[string]any{"pattern": "xxxxxx", "path": "src/a.txt"}); !strings.HasPrefix(res, "src/a.txt:7: ") {
+		t.Errorf("search in one file: %.80q", res)
+	}
 	if res, _ := tb.call(ctx, "search", map[string]any{"pattern": `needle x{6}$`, "regex": true}); strings.Count(res, "\n") < 50 {
 		t.Errorf("regex search: %.80q", res)
 	}
