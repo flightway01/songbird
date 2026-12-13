@@ -65,7 +65,7 @@ func ExtractCode(reply, ident string) (string, bool) {
 }
 
 var (
-	answerRe = regexp.MustCompile(`(?i)answer\W{0,6}\(?\b([A-H])\b`)
+	answerRe = regexp.MustCompile(`(?i)answer(?:\s+is)?\W{0,6}\(?\b([A-H])\b`)
 	soloRe   = regexp.MustCompile(`(?m)^\W{0,3}\(?([A-H])\)?\W{0,3}$`)
 	leadRe   = regexp.MustCompile(`(?m)^\W{0,3}\(?([A-H])[).:]`)
 )
