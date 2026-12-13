@@ -120,6 +120,9 @@ func (a *Agent) tunnelLoop(ctx context.Context) {
 				a.tmu.Unlock()
 				if err != nil && ctx.Err() == nil {
 					a.log.Debug("agent: tunnel failed", "error", err)
+					if _, refused := a.refusal(err); refused {
+						a.kickHeartbeat() // let the heartbeat confirm it and stop at once
+					}
 				}
 				select {
 				case a.tunWake <- struct{}{}:

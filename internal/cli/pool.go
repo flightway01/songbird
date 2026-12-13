@@ -285,7 +285,10 @@ const agentUsage = `usage:
   songbird agent join --coordinator HOST:PORT --token TOKEN --pin sha256:HEX [--data-dir DIR] [--name NAME] [--class server|laptop]
   songbird agent run [--data-dir DIR] [--engine PATH] [--engine-arg ARG]... [--seed-dir DIR]...
                      [--cache-budget BYTES] [--memory-budget BYTES] [--slots N] [--idle-after 5m] [--drain-limit 60s]
-                     [--engine-ports LO-HI] [--log-level info]`
+                     [--engine-ports LO-HI] [--unreachable-grace 2m] [--log-level info]
+
+  agent run exits non-zero when the coordinator refuses this machine's certificate
+  (revoked, or expired); it stops its engines first. Re-enrol with a new invite.`
 
 type listFlag []string
 
@@ -318,6 +321,7 @@ func runAgent(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	idleAfter := fs.Duration("idle-after", 5*time.Minute, "laptop: serve after the person has been away this long")
 	drainLimit := fs.Duration("drain-limit", 60*time.Second, "laptop: how long in-flight requests may finish when the person returns")
 	ports := fs.String("engine-ports", "", "loopback port range for engines, LO-HI (default any free port)")
+	grace := fs.Duration("unreachable-grace", 2*time.Minute, "keep models loaded this long while the coordinator cannot be reached")
 	presence := fs.String("presence-file", "", "TEST ONLY: read presence from this file (active, idle or battery) instead of the system")
 	level := fs.String("log-level", "info", "debug, info, warn or error")
 	if subHelp(fs, agentUsage, args[1:], stdout) {
@@ -369,6 +373,8 @@ func runAgent(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		IdleAfter:    *idleAfter,
 		DrainLimit:   *drainLimit,
 		EnginePorts:  pr,
+
+		UnreachableGrace: *grace,
 	}
 	if *presence != "" {
 		logger.Warn("presence is read from a file: test and demonstration use only", "file", *presence)
@@ -380,7 +386,9 @@ func runAgent(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		return ExitError
 	}
 	if err := a.Run(ctx); err != nil {
-		logger.Error("agent stopped", "error", err)
+		if !errors.Is(err, agent.ErrRefused) { // that one was already explained
+			logger.Error("agent stopped", "error", err)
+		}
 		return ExitError
 	}
 	return ExitOK

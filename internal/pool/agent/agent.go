@@ -53,6 +53,9 @@ type Options struct {
 	MaxEngineFailures int
 	// Heartbeat until the coordinator says otherwise; default 3s.
 	Heartbeat time.Duration
+	// UnreachableGrace is how long models stay loaded while the
+	// coordinator cannot be reached; default 2m.
+	UnreachableGrace time.Duration
 	// IdleTunnelTimeout closes a tunnel with no request or keep-alive check
 	// for this long; default 30s (the coordinator checks every 5s).
 	IdleTunnelTimeout time.Duration
@@ -87,6 +90,9 @@ func (o *Options) defaults() {
 	}
 	if o.Heartbeat <= 0 {
 		o.Heartbeat = 3 * time.Second
+	}
+	if o.UnreachableGrace <= 0 {
+		o.UnreachableGrace = 2 * time.Minute
 	}
 	if o.IdleTunnelTimeout <= 0 {
 		o.IdleTunnelTimeout = 30 * time.Second
@@ -125,6 +131,10 @@ type Agent struct {
 	inFlight  int
 	reqs      map[*int]context.CancelFunc
 	interval  time.Duration
+
+	refuseOnce sync.Once
+	refused    *RefusedError // set when the coordinator refused the certificate
+	stopRun    context.CancelFunc
 
 	ln       *tunnelListener
 	srv      *http.Server
@@ -218,6 +228,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	a.runCtx = ctx
+	a.stopRun = cancel
 	a.ln = newTunnelListener()
 	// A tunnel the coordinator stops checking (it is gone without a word)
 	// is closed after IdleTunnelTimeout and replaced.
@@ -246,6 +257,11 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.wg.Wait() // engines too: every supervisor runs under a.wg
 	a.tr.CloseIdleConnections()
 	a.engineTransport.CloseIdleConnections()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.refused != nil {
+		return a.refused
+	}
 	return nil
 }
 
@@ -260,9 +276,14 @@ func (a *Agent) kickHeartbeat() {
 // exchanges status for desired state.
 func (a *Agent) heartbeatLoop(ctx context.Context) {
 	failures := 0
+	lastContact := time.Now()
 	for {
 		a.courtesy()
 		if err := a.maybeRenew(ctx); err != nil && ctx.Err() == nil {
+			if r, ok := a.refusal(err); ok {
+				a.refuse(r)
+				return
+			}
 			a.log.Warn("agent: certificate renewal failed", "error", err)
 		}
 		d, err := a.beat(ctx)
@@ -270,12 +291,17 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
+			if r, ok := a.refusal(err); ok {
+				a.refuse(r)
+				return
+			}
 			failures++
 			if failures == 1 || failures%10 == 0 {
 				a.log.Warn("agent: heartbeat failed", "error", err, "failures", failures)
 			}
+			a.unreachable(lastContact, err)
 		} else {
-			failures = 0
+			failures, lastContact = 0, time.Now()
 			a.apply(ctx, d)
 		}
 		a.mu.Lock()
@@ -375,7 +401,7 @@ func (a *Agent) beat(ctx context.Context) (wire.Desired, error) {
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
-		return wire.Desired{}, fmt.Errorf("coordinator answered %d", resp.StatusCode)
+		return wire.Desired{}, statusError{resp.StatusCode}
 	}
 	var d wire.Desired
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -465,7 +491,7 @@ func (a *Agent) maybeRenew(ctx context.Context) error {
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("coordinator answered %d", resp.StatusCode)
+		return statusError{resp.StatusCode}
 	}
 	var rr wire.RenewResponse
 	if err := json.Unmarshal(data, &rr); err != nil {

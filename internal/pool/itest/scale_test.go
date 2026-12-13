@@ -18,6 +18,7 @@ import (
 type freezer struct {
 	ln     net.Listener
 	target string
+	down   atomic.Bool // refuse new connections (closed at once)
 	mu     sync.Mutex
 	conns  []*frozenPair
 	wg     sync.WaitGroup
@@ -37,6 +38,10 @@ func newFreezer(t *testing.T, target string) *freezer {
 			a, err := f.ln.Accept()
 			if err != nil {
 				return
+			}
+			if f.down.Load() {
+				a.Close()
+				continue
 			}
 			b, err := net.Dial("tcp", target)
 			if err != nil {
@@ -82,6 +87,20 @@ func (f *freezer) freeze() {
 		p.frozen.Store(true)
 	}
 }
+
+// cut makes the coordinator unreachable: open connections close, new
+// ones are closed at once, until restore.
+func (f *freezer) cut() {
+	f.down.Store(true)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.conns {
+		p.a.Close()
+		p.b.Close()
+	}
+}
+
+func (f *freezer) restore() { f.down.Store(false) }
 
 func (f *freezer) close() {
 	f.ln.Close()

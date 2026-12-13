@@ -299,6 +299,9 @@ on each machine. Code: `internal/pool/{wire,pki,coord,agent,standin}`.
   machines may send heartbeats but get no work and no tunnels.
 - `songbird machines revoke <id>`: every handshake is checked against the registry, and a running coordinator
   closes that machine's connections, open streams included, within a second.
+  The agent, refused at its next handshake, stops its engines at once, logs why (revoked, or certificate
+  expired) and how to re-enrol, and exits non-zero. A coordinator that is merely unreachable is different:
+  the agent keeps its models for `--unreachable-grace` (2 min), then unloads them and keeps trying with backoff.
 
 What this protects against: a stolen or replayed invite (single use, short-lived), a fake coordinator (pin), a
 lost or retired machine (revocation, 24 h certificates), a machine claiming another's identity (the id is in
