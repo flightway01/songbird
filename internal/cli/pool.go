@@ -331,6 +331,13 @@ func runAgent(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		fmt.Fprintln(stderr, agentUsage)
 		return ExitUsage
 	}
+	for _, a := range engineArgs {
+		switch strings.SplitN(a, "=", 2)[0] {
+		case "-c", "--ctx-size", "-np", "--parallel":
+			fmt.Fprintf(stderr, "songbird agent run: --engine-arg %s: the agent sets the engine's context and parallel requests itself, from pool.models[].context on the coordinator and --slots here\n", a)
+			return ExitUsage
+		}
+	}
 	if *engine == "" {
 		p, err := exec.LookPath("llama-server")
 		if err != nil {

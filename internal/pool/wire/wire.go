@@ -93,6 +93,8 @@ type ModelStatus struct {
 	SHA256 string `json:"sha256"`
 	State  string `json:"state"`
 	Error  string `json:"error,omitempty"`
+	// Context is the tokens of context each request gets as served.
+	Context int `json:"context,omitempty"`
 }
 
 // Status is what a heartbeat carries up.
@@ -130,7 +132,13 @@ type DesiredModel struct {
 	Name   string `json:"name"`
 	SHA256 string `json:"sha256"`
 	Size   int64  `json:"size"`
+	// Context is the tokens of context each request must get; the agent
+	// starts the engine with this times its slot count.
+	Context int `json:"context"`
 }
+
+// MaxContext caps a context a machine reports or is asked for.
+const MaxContext = 1 << 20
 
 // Desired is what a heartbeat answer carries down.
 type Desired struct {
@@ -218,6 +226,7 @@ func (s *Status) Sanitize() {
 			continue
 		}
 		m.Error = Clean(m.Error, MaxError)
+		m.Context = clamp(m.Context, 0, MaxContext)
 		keep = append(keep, m)
 	}
 	s.Models = keep

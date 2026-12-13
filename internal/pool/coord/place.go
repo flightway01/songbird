@@ -3,6 +3,8 @@ package coord
 import (
 	"sort"
 
+	"github.com/flightway01/songbird/internal/config"
+
 	"github.com/flightway01/songbird/internal/pool/wire"
 	"github.com/flightway01/songbird/internal/store"
 )
@@ -13,16 +15,37 @@ func (c *Coordinator) eligibleLocked(m *machine) bool {
 	return m.online && m.rec.Status == store.MachineApproved && m.status.Available && !m.status.Draining
 }
 
-// need is the memory a machine must have free for a model.
-func (c *Coordinator) need(md store.Model) int64 {
-	return int64(float64(md.Size) * c.cfg.SafetyFactor)
+// need is the memory machine m must have free for a model: the file times
+// the safety factor (weights plus the engine's working buffers), plus the
+// key/value cache for the model's context at every one of m's slots, read
+// from the file's header. A file whose header cannot be read counts the
+// file only (logged once when it is first seen).
+func (c *Coordinator) need(md store.Model, m *machine) int64 {
+	n := int64(float64(md.Size) * c.cfg.SafetyFactor)
+	if sh := c.shapes[md.SHA256]; sh.KVBytesPerToken > 0 {
+		n += sh.KVBytesPerToken * int64(c.contextFor(md)) * int64(max(m.status.Slots, 1))
+	}
+	return n
+}
+
+// contextFor is the context per request a model is served with: its
+// policy, cut to what the model was trained for when the file says.
+func (c *Coordinator) contextFor(md store.Model) int {
+	ctx := c.cfg.Policy(md.Name).Context
+	if ctx <= 0 {
+		ctx = config.DefaultPoolContext
+	}
+	if t := c.shapes[md.SHA256].TrainedContext; t > 0 && ctx > t {
+		ctx = t
+	}
+	return ctx
 }
 
 // spareLocked is the machine's model budget not yet promised to models.
 func (c *Coordinator) spareLocked(m *machine) int64 {
 	left := m.status.BudgetBytes
 	for name := range m.desired {
-		left -= c.need(c.models[name])
+		left -= c.need(c.models[name], m)
 	}
 	return left
 }
@@ -92,7 +115,7 @@ func (c *Coordinator) placeLocked() {
 					continue
 				}
 				spare := c.spareLocked(m)
-				if spare < c.need(md) {
+				if spare < c.need(md, m) {
 					continue
 				}
 				if best == nil || spare > c.spareLocked(best) {

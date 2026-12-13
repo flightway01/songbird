@@ -240,8 +240,9 @@ func (c *cluster) start(name, dir string, o agentOpts) *node {
 	}
 	opts := agent.Options{
 		DataDir: dir,
-		Launcher: agent.InProcessLauncher{New: func(model string) http.Handler {
-			e := standin.New(standin.Options{Alias: model, Tokens: o.tokens, Interval: o.interval, Tag: "-" + name})
+		Launcher: agent.InProcessLauncher{New: func(spec agent.EngineSpec) http.Handler {
+			model := spec.Model
+			e := standin.New(standin.Options{Alias: model, Tokens: o.tokens, Interval: o.interval, Tag: "-" + name, Context: spec.Context})
 			n.mu.Lock()
 			n.engines[model] = e
 			n.mu.Unlock()

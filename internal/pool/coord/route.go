@@ -270,7 +270,54 @@ func (c *Coordinator) send(ctx context.Context, t *tunnel, in *http.Request, bod
 	}
 	resp.Header = cleanHeader(resp.Header)
 	resp.Body = &tunnelBody{rc: resp.Body, t: t, c: c, ctx: ctx, stop: stop, keep: !resp.Close}
+	if resp.StatusCode >= 400 {
+		c.rebuildError(resp, model)
+	}
 	return resp, nil
+}
+
+// rebuildError replaces an engine's error answer with one made here. The
+// engine's text is machine input, so only numbers and a cleaned message are
+// taken from it. An error answer is about the request, not the machine: it
+// never rests the machine.
+func (c *Coordinator) rebuildError(resp *http.Response, model string) {
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	resp.Body.Close()
+	var in struct {
+		Error struct {
+			Message string `json:"message"`
+			Type    string `json:"type"`
+			NPrompt int64  `json:"n_prompt_tokens"`
+		} `json:"error"`
+	}
+	json.Unmarshal(data, &in)
+	c.mu.Lock()
+	served := c.contextFor(c.models[model])
+	c.mu.Unlock()
+	typ := "invalid_request_error"
+	if resp.StatusCode >= 500 {
+		typ = "server_error"
+	}
+	var out map[string]any
+	if in.Error.Type == "exceed_context_size_error" || strings.Contains(in.Error.Message, "exceeds the available context size") {
+		msg := fmt.Sprintf("the prompt is too long for model %s as served: it is served with %d tokens of context per request", model, served)
+		if n := in.Error.NPrompt; n > 0 && n < 1<<30 {
+			msg = fmt.Sprintf("the prompt is too long for model %s as served: it needs %d tokens and the model is served with %d tokens of context per request; shorten it or ask for a model served with more context", model, n, served)
+		}
+		resp.StatusCode = http.StatusBadRequest
+		out = map[string]any{"message": msg, "type": "invalid_request_error", "code": "context_length_exceeded"}
+	} else {
+		msg := fmt.Sprintf("the model server for %s answered %d", model, resp.StatusCode)
+		if m := wire.Clean(in.Error.Message, 300); m != "" {
+			msg += ": " + m
+		}
+		out = map[string]any{"message": msg, "type": typ}
+	}
+	resp.Status = fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+	body, _ := json.Marshal(map[string]any{"error": out})
+	resp.Header = http.Header{"Content-Type": {"application/json"}}
+	resp.ContentLength = int64(len(body))
+	resp.Body = io.NopCloser(bytes.NewReader(body))
 }
 
 // cleanHeader keeps only a content type from a fixed list. Nothing else a

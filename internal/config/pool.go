@@ -69,7 +69,20 @@ type PoolModel struct {
 	Name        string `yaml:"name"`
 	MinReplicas int    `yaml:"min_replicas"`
 	MaxReplicas int    `yaml:"max_replicas"`
+	// Context is the tokens of context each request gets (prompt plus
+	// answer). The agent sizes the engine for it at every slot, and
+	// placement counts its memory.
+	Context int `yaml:"context"`
 }
+
+// DefaultPoolContext is the context per request when a model sets none.
+const DefaultPoolContext = 8192
+
+// Context limits, in tokens per request.
+const (
+	MinPoolContext = 512
+	MaxPoolContext = 1 << 20
+)
 
 // DefaultPool holds the pool defaults.
 func DefaultPool() Pool {
@@ -104,7 +117,7 @@ func (p Pool) Policy(name string) PoolModel {
 			return m
 		}
 	}
-	return PoolModel{Name: name, MinReplicas: 1, MaxReplicas: p.MaxReplicas}
+	return PoolModel{Name: name, MinReplicas: 1, MaxReplicas: p.MaxReplicas, Context: DefaultPoolContext}
 }
 
 var poolModelNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
@@ -120,6 +133,9 @@ func (p *Pool) normalize() {
 		}
 		if m.MaxReplicas == 0 {
 			m.MaxReplicas = max(m.MinReplicas, p.MaxReplicas)
+		}
+		if m.Context == 0 {
+			m.Context = DefaultPoolContext
 		}
 	}
 }
@@ -171,6 +187,9 @@ func (p Pool) validate(add func(path, format string, args ...any)) {
 			add(path+".name", "duplicate model %q", m.Name)
 		}
 		seen[m.Name] = true
+		if m.Context != 0 && (m.Context < MinPoolContext || m.Context > MaxPoolContext) { // 0: the default
+			add(path+".context", "must be %d to %d tokens per request, got %d", MinPoolContext, MaxPoolContext, m.Context)
+		}
 		if m.MinReplicas < 0 || m.MaxReplicas < m.MinReplicas {
 			add(path, "need 0 <= min_replicas <= max_replicas")
 		}

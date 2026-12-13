@@ -341,8 +341,14 @@ coordinator tries another machine), lets in-flight ones finish for up to `--drai
 
 ### Placement and routing
 
-Each registered model has `min_replicas` to `max_replicas` (`pool.models`), placed on approved, eligible
-machines with memory for size × `pool.safety_factor`. A machine that leaves or stops being eligible loses its
+Each registered model has `min_replicas` to `max_replicas` and a `context` in tokens per request (default
+8192) in `pool.models`. The agent starts the engine with that context times its slot count, so every request
+gets the same context whatever the slots, and reports it per model. Placement needs memory for the file ×
+`pool.safety_factor` (weights and working buffers) plus the key/value cache: bytes per token, read from the
+model file's header (2 × layers × key/value heads × head width × 2 bytes), × context × slots. A context beyond
+what the model was trained for is cut to it. A prompt too long for the context is the request's fault: the
+engine's 400 becomes a "prompt too long for this model as served" error in the client's protocol, and the
+machine stays in service. Models go on approved, eligible machines with that memory free. A machine that leaves or stops being eligible loses its
 models, which are placed again. When requests wait longer than `pool.scale_up_wait`, one more replica goes on
 an idle machine; after `pool.scale_down_after` without such waits, one replica above the minimum is removed
 from a machine with nothing in flight, laptops first.

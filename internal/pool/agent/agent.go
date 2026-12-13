@@ -409,8 +409,14 @@ func (a *Agent) apply(ctx context.Context, d wire.Desired) {
 			want[m.Name] = m
 		}
 	}
+	for name, m := range want {
+		if m.Context <= 0 || m.Context > wire.MaxContext {
+			m.Context = 0 // the engine's own default
+		}
+		want[name] = m
+	}
 	for name, e := range a.engines {
-		if w, ok := want[name]; !ok || w.SHA256 != e.sha {
+		if w, ok := want[name]; !ok || w.SHA256 != e.sha || w.Context != e.context {
 			a.log.Info("agent: unloading model", "model", name)
 			e.cancel()
 			delete(a.engines, name)
@@ -421,9 +427,9 @@ func (a *Agent) apply(ctx context.Context, d wire.Desired) {
 			continue
 		}
 		ectx, cancel := context.WithCancel(ctx)
-		e := &engine{name: name, sha: m.SHA256, size: m.Size, cancel: cancel, done: make(chan struct{}), state: wire.StateFetching}
+		e := &engine{name: name, sha: m.SHA256, size: m.Size, context: m.Context, cancel: cancel, done: make(chan struct{}), state: wire.StateFetching}
 		a.engines[name] = e
-		a.log.Info("agent: loading model", "model", name)
+		a.log.Info("agent: loading model", "model", name, "context_per_request", m.Context, "slots", a.o.Slots)
 		a.wg.Add(1)
 		go func() { defer a.wg.Done(); e.supervise(ectx, a) }()
 	}

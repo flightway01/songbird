@@ -138,3 +138,12 @@ func TestPoolCommandHelp(t *testing.T) {
 		t.Error("an unknown subcommand exits 0")
 	}
 }
+
+func TestAgentRunRefusesContextEngineArgs(t *testing.T) {
+	for _, a := range []string{"-c", "--ctx-size=4096", "--parallel", "-np"} {
+		code, _, errs := prun(t, "agent", "run", "--data-dir", t.TempDir(), "--engine", "/bin/true", "--engine-arg="+a)
+		if code != ExitUsage || !strings.Contains(errs, "pool.models[].context") {
+			t.Errorf("%s: exit %d, %q", a, code, errs)
+		}
+	}
+}
