@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -192,6 +193,7 @@ func refuse(w http.ResponseWriter, why string) {
 func (a *Agent) proxyHandler() http.Handler {
 	rp := &httputil.ReverseProxy{
 		FlushInterval: -1,
+		ErrorLog:      slog.NewLogLogger(a.log.Handler(), slog.LevelDebug),
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			port := pr.In.Context().Value(portKey{}).(int)
 			pr.SetURL(&url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(port)})

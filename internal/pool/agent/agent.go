@@ -53,6 +53,8 @@ type Options struct {
 	MaxEngineFailures int
 	// Heartbeat until the coordinator says otherwise; default 3s.
 	Heartbeat time.Duration
+	// EnginePorts is the loopback port range for engines; zero means any.
+	EnginePorts [2]int
 }
 
 func (o *Options) defaults() {

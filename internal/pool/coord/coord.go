@@ -95,6 +95,7 @@ type machine struct {
 	desired   map[string]bool      // model names placed here
 	failed    map[string]time.Time // model -> not before, after a load failure
 	inFlight  int
+	lastPick  time.Time // ties on in-flight go to the least recently picked
 	restUntil time.Time
 	idle      []*tunnel
 	tunnels   map[*tunnel]bool

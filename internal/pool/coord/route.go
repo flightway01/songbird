@@ -131,7 +131,7 @@ func (c *Coordinator) pick(ctx context.Context, model string, exclude map[string
 			if m.inFlight >= max(m.status.Slots, 1) || len(m.idle) == 0 {
 				continue
 			}
-			if best == nil || m.inFlight < best.inFlight || (m.inFlight == best.inFlight && m.id < best.id) {
+			if best == nil || m.inFlight < best.inFlight || (m.inFlight == best.inFlight && m.lastPick.Before(best.lastPick)) {
 				best = m
 			}
 		}
@@ -139,6 +139,7 @@ func (c *Coordinator) pick(ctx context.Context, model string, exclude map[string
 			t := best.idle[len(best.idle)-1]
 			best.idle = best.idle[:len(best.idle)-1]
 			best.inFlight++
+			best.lastPick = now
 			c.mu.Unlock()
 			return t, nil
 		}

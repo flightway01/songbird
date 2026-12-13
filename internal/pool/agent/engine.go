@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -201,7 +202,7 @@ func (e *engine) supervise(ctx context.Context, a *Agent) {
 	backoff := time.Second
 	failures := 0
 	for ctx.Err() == nil {
-		port, err := freePort()
+		port, err := FreePort(a.o.EnginePorts[0], a.o.EnginePorts[1])
 		if err != nil {
 			e.set(wire.StateFailed, err.Error(), 0)
 			return
@@ -292,13 +293,28 @@ func (e *engine) run(ctx context.Context, a *Agent, proc Process, port int) bool
 	}
 }
 
-func freePort() (int, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0, err
+// FreePort finds a free loopback port in [lo, hi], or any free port when
+// lo is 0.
+func FreePort(lo, hi int) (int, error) {
+	if lo <= 0 {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return 0, err
+		}
+		defer l.Close()
+		return l.Addr().(*net.TCPAddr).Port, nil
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port, nil
+	n := hi - lo + 1
+	start := rand.IntN(n)
+	for i := range n {
+		port := lo + (start+i)%n
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err == nil {
+			l.Close()
+			return port, nil
+		}
+	}
+	return 0, fmt.Errorf("no free port in %d-%d", lo, hi)
 }
 
 // InProcessLauncher runs an http.Handler per model in this process, for
