@@ -309,22 +309,37 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return exitOK
 }
 
-func (c *common) cells(set string) ([]score.Cell, error) {
+// results reads every model's latest result per task in the set.
+func (c *common) results(set string) ([]tasks.Result, error) {
 	var rs []tasks.Result
-	var order []string
 	for _, m := range c.cfg.Models {
 		r, err := c.layout.LoadResults(m.Name)
 		if err != nil {
 			return nil, err
 		}
 		rs = append(rs, r...)
-		order = append(order, m.Name)
 	}
 	rs = score.Latest(rs, set)
 	if *c.repo != "" {
 		rs = slices.DeleteFunc(rs, func(r tasks.Result) bool { return r.Repo != *c.repo })
 	}
-	return score.Cells(rs, order), nil
+	return rs, nil
+}
+
+func (c *common) order() []string {
+	var order []string
+	for _, m := range c.cfg.Models {
+		order = append(order, m.Name)
+	}
+	return order
+}
+
+func (c *common) cells(set string) ([]score.Cell, error) {
+	rs, err := c.results(set)
+	if err != nil {
+		return nil, err
+	}
+	return score.Cells(rs, c.order()), nil
 }
 
 func runScores(_ context.Context, args []string, stdout, stderr io.Writer) int {
@@ -356,12 +371,12 @@ func runTable(_ context.Context, args []string, stdout, stderr io.Writer) int {
 	if code := c.parse(args); code >= 0 {
 		return code
 	}
-	cells, err := c.cells(tasks.SetTuning)
+	rs, err := c.results(tasks.SetTuning)
 	if err != nil {
 		fmt.Fprintf(stderr, "songbird eval table: %v\n", err)
 		return exitError
 	}
-	t, ds := score.Build(c.cfg, cells, time.Now())
+	t, ds := score.Build(c.cfg, rs, time.Now())
 	data := t.JSON()
 	if *gw != "" {
 		gcfg, err := gwconfig.Load(*gw, os.Getenv)

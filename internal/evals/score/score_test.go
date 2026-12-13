@@ -122,18 +122,23 @@ func TestTable(t *testing.T) {
 	rs = append(rs, results("small", "payments", "research", 10, 10, time.Second)...)
 	rs = append(rs, results("big", "payments", "research", 20, 20, time.Second)...)
 
-	tab, ds := Build(cfg, Cells(rs, []string{"small", "mid", "big"}), time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC))
-	if len(ds) != 3 {
+	tab, ds := Build(cfg, rs, time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC))
+	if len(ds) != 8 || tab.Version != 2 {
 		t.Fatalf("decisions: %+v", ds)
 	}
 	want := []struct{ target, evidence string }{
 		{"local/mid", "mid passed 17 of 20 build tasks (median 41 s, 95% interval 64-95%); bar 80%"},
 		{"frontier/big", "no local model passed: best was mid at 3 of 20 verify tasks (pass rate 15% below 80%; interval low end 5% below 60%); using the frontier model"},
 		{"frontier/big", "no local model passed: best was small at 10 of 10 research tasks (10 tasks, the bar needs 20); using the frontier model"},
+		{"frontier/big", "no local model met the bars in every kind (build, verify, research): best was small, held back by build tasks (build: median 90 s over the 60 s budget; verify: passed none;"},
+		{"local/mid", "mid passed 17 of 20 build tasks (median 41 s, 95% interval 64-95%), pooled across 1 repo; bar 80%"},
+		{"frontier/big", "best was mid at 3 of 20 verify tasks, pooled across 1 repo"},
+		{"frontier/big", "best was small at 10 of 10 research tasks, pooled across 1 repo (10 tasks, the bar needs 20)"},
+		{"frontier/big", "no local model met the bars in every kind (build, verify, research), pooled across 1 repo: best was small, held back by build tasks"},
 	}
 	for i, w := range want {
 		d := ds[i]
-		if d.Target.Backend+"/"+d.Target.Model != w.target || d.Evidence != w.evidence {
+		if d.Target.Backend+"/"+d.Target.Model != w.target || !strings.HasPrefix(d.Evidence, w.evidence) && !strings.Contains(d.Evidence, w.evidence) {
 			t.Errorf("cell %d: %s/%s %q\nwant %s %q", i, d.Target.Backend, d.Target.Model, d.Evidence, w.target, w.evidence)
 		}
 	}
@@ -154,11 +159,58 @@ func TestTableNeverPicksZero(t *testing.T) {
 	cfg := evalCfg(t)
 	cfg.Bars = config.Bars{PassRate: 0.0001, LowerBound: 0, MinTasks: 1}
 	rs := results("small", "payments", "build", 0, 30, time.Second)
-	_, ds := Build(cfg, Cells(rs, nil), time.Now())
+	_, ds := Build(cfg, rs, time.Now())
 	if ds[0].Target.Backend != "frontier" || !strings.Contains(ds[0].Evidence, "passed none") {
 		t.Fatalf("picked a model that passed nothing: %+v", ds[0])
 	}
 	if !strings.Contains(ds[1].Evidence, "no local model was scored on verify tasks") {
 		t.Fatalf("unscored: %+v", ds[1])
+	}
+}
+
+func TestWildcardsPoolAcrossRepos(t *testing.T) {
+	cfg := evalCfg(t)
+	cfg.Repos = append(cfg.Repos, config.Repo{Name: "web", Path: "/tmp/w", Lang: "node"})
+	var rs []tasks.Result
+	// Each repo alone has too few build tasks; pooled, mid clears the bar.
+	rs = append(rs, results("mid", "payments", "build", 12, 12, time.Second)...)
+	rs = append(rs, results("mid", "web", "build", 11, 12, time.Second)...)
+	rs = append(rs, results("mid", "web", "research", 20, 20, time.Second)...)
+	_, ds := Build(cfg, rs, time.Now())
+	got := map[string]Decision{}
+	for _, d := range ds {
+		got[d.Repo+"|"+d.Task] = d
+	}
+	if d := got["payments|build"]; d.Model != "" || !strings.Contains(d.Evidence, "12 tasks, the bar needs 20") {
+		t.Errorf("payments build: %+v", d)
+	}
+	if d := got["*|build"]; d.Model != "mid" || !strings.Contains(d.Evidence, "mid passed 23 of 24 build tasks") || !strings.Contains(d.Evidence, "pooled across 2 repos") {
+		t.Errorf("pooled build: %+v", d)
+	}
+	// web has build and research: mid passes research but not build there.
+	if d := got["web|*"]; d.Model != "" || !strings.Contains(d.Evidence, "held back by build tasks") {
+		t.Errorf("web any: %+v", d)
+	}
+	// Pooled: build passes (23 of 24) and research passes (20 of 20).
+	if d := got["*|*"]; d.Model != "mid" || !strings.Contains(d.Evidence, "pooled across 2 repos") {
+		t.Errorf("any any: %+v", d)
+	}
+	if d := got["*|verify"]; d.Model != "" || !strings.Contains(d.Evidence, "no local model was scored on verify tasks, pooled across 0 repos") {
+		t.Errorf("pooled verify: %+v", d)
+	}
+}
+
+func TestCutOffSaysSo(t *testing.T) {
+	cfg := evalCfg(t)
+	rs := results("mid", "payments", "build", 3, 20, time.Second)
+	for i := 3; i < 16; i++ {
+		rs[i].Reason = "cut-off"
+	}
+	_, ds := Build(cfg, rs, time.Now())
+	if !strings.Contains(ds[0].Evidence, "13 of 17 failures were cut off by the output limit; raise max_tokens or context before trusting this") {
+		t.Fatalf("evidence: %s", ds[0].Evidence)
+	}
+	if CutOff(Cells(rs, nil)[0]) == "" {
+		t.Fatal("CutOff")
 	}
 }

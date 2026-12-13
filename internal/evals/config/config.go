@@ -199,7 +199,7 @@ func (c *Config) Validate() error {
 	for i, r := range c.Repos {
 		p := fmt.Sprintf("repos[%d]", i)
 		if r.Name == "" || strings.ContainsAny(r.Name, "/\\ *") {
-			add("%s.name: required, without slashes or spaces", p)
+			add("%s.name: required, without slashes, spaces or * (the table's wildcard)", p)
 		}
 		if seen["repo:"+r.Name] {
 			add("%s.name: duplicate %q", p, r.Name)

@@ -105,3 +105,13 @@ func TestRelativePathsBecomeAbsolute(t *testing.T) {
 		t.Fatalf("data_dir %q", c.DataDir)
 	}
 }
+
+func TestStarIsNotARepoName(t *testing.T) {
+	c, err := Parse([]byte(strings.Replace(good, "name: api", `name: "*"`, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "wildcard") {
+		t.Fatalf("%v", err)
+	}
+}
