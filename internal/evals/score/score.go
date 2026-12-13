@@ -1,0 +1,162 @@
+// Package score turns graded results into per-cell scores and writes the
+// gateway's routing table from them.
+//
+// The table names gateway targets (backend id and model). Those names must
+// match the gateway's own config, and the gateway applies a cell only when
+// its target is one the matched rule already allows: the table chooses among
+// allowed targets, it never adds one.
+package score
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/flightway01/songbird/internal/evals/tasks"
+)
+
+// Cell is one repo × kind × model.
+type Cell struct {
+	Repo, Kind, Model string
+	Run, Passed       int
+	Rate              float64
+	Low, High         float64 // 95% Wilson interval
+	Median, P90       time.Duration
+	PromptTokens      int // totals
+	CompletionTokens  int
+	Reasons           map[string]int
+}
+
+// Wilson returns the 95% Wilson score interval for k successes in n trials.
+func Wilson(k, n int) (lo, hi float64) {
+	if n == 0 {
+		return 0, 0
+	}
+	const z = 1.959963984540054
+	p := float64(k) / float64(n)
+	nf := float64(n)
+	den := 1 + z*z/nf
+	mid := (p + z*z/(2*nf)) / den
+	half := z * math.Sqrt(p*(1-p)/nf+z*z/(4*nf*nf)) / den
+	return math.Max(0, mid-half), math.Min(1, mid+half)
+}
+
+// Percentile returns the q-quantile (0..1) by nearest rank.
+func Percentile(ds []time.Duration, q float64) time.Duration {
+	if len(ds) == 0 {
+		return 0
+	}
+	s := slices.Clone(ds)
+	slices.Sort(s)
+	i := int(math.Ceil(q*float64(len(s)))) - 1
+	return s[min(max(i, 0), len(s)-1)]
+}
+
+// Latest keeps the most recent result per task and model, and only the
+// given set ("" keeps all).
+func Latest(rs []tasks.Result, set string) []tasks.Result {
+	idx := map[[2]string]int{}
+	var out []tasks.Result
+	for _, r := range rs {
+		if set != "" && r.Set != set {
+			continue
+		}
+		k := [2]string{r.TaskID, r.Model}
+		if i, ok := idx[k]; ok {
+			if r.Time.After(out[i].Time) {
+				out[i] = r
+			}
+			continue
+		}
+		idx[k] = len(out)
+		out = append(out, r)
+	}
+	return out
+}
+
+// Cells aggregates results into cells, sorted by repo, kind, model order.
+// Results whose call never produced an answer for reasons on our side
+// ("error") still count as run: they are failures the router must see.
+func Cells(rs []tasks.Result, modelOrder []string) []Cell {
+	m := map[[3]string]*Cell{}
+	times := map[[3]string][]time.Duration{}
+	for _, r := range rs {
+		k := [3]string{r.Repo, r.Kind, r.Model}
+		c := m[k]
+		if c == nil {
+			c = &Cell{Repo: r.Repo, Kind: r.Kind, Model: r.Model, Reasons: map[string]int{}}
+			m[k] = c
+		}
+		c.Run++
+		if r.Passed {
+			c.Passed++
+		}
+		c.Reasons[r.Reason]++
+		c.PromptTokens += r.PromptTokens
+		c.CompletionTokens += r.CompletionTokens
+		times[k] = append(times[k], time.Duration(r.ModelMs)*time.Millisecond)
+	}
+	out := make([]Cell, 0, len(m))
+	for k, c := range m {
+		c.Rate = float64(c.Passed) / float64(c.Run)
+		c.Low, c.High = Wilson(c.Passed, c.Run)
+		c.Median = Percentile(times[k], 0.5)
+		c.P90 = Percentile(times[k], 0.9)
+		out = append(out, *c)
+	}
+	rank := func(name string) int {
+		if i := slices.Index(modelOrder, name); i >= 0 {
+			return i
+		}
+		return len(modelOrder)
+	}
+	kindRank := func(k string) int { return slices.Index([]string{"build", "verify", "research"}, k) }
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Repo != b.Repo {
+			return a.Repo < b.Repo
+		}
+		if a.Kind != b.Kind {
+			return kindRank(a.Kind) < kindRank(b.Kind)
+		}
+		if rank(a.Model) != rank(b.Model) {
+			return rank(a.Model) < rank(b.Model)
+		}
+		return a.Model < b.Model
+	})
+	return out
+}
+
+// Render formats cells as a plain-text table.
+func Render(cells []Cell) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%-12s %-9s %-10s %5s %6s %6s  %-13s %8s %8s %9s  %s\n",
+		"repo", "kind", "model", "run", "passed", "rate", "95% interval", "median", "p90", "tokens", "failures")
+	for _, c := range cells {
+		var fails []string
+		keys := make([]string, 0, len(c.Reasons))
+		for k := range c.Reasons {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if k != "passed" {
+				fails = append(fails, fmt.Sprintf("%s %d", k, c.Reasons[k]))
+			}
+		}
+		fmt.Fprintf(&b, "%-12s %-9s %-10s %5d %6d %5.0f%%  %4.0f%% - %3.0f%% %8s %8s %9d  %s\n",
+			c.Repo, c.Kind, c.Model, c.Run, c.Passed, 100*c.Rate, 100*c.Low, 100*c.High,
+			secs(c.Median), secs(c.P90), c.PromptTokens+c.CompletionTokens, strings.Join(fails, ", "))
+	}
+	return b.String()
+}
+
+func secs(d time.Duration) string {
+	if d < 10*time.Second {
+		return fmt.Sprintf("%.1f s", d.Seconds())
+	}
+	return fmt.Sprintf("%.0f s", d.Seconds())
+}
