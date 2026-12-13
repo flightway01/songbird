@@ -64,20 +64,22 @@ func scan(src string) ([]tok, error) {
 			i++
 		}
 	}
+	// A / starts a regular expression unless the token before it ends an
+	// operand.
 	regexOK := func() bool {
-		for j := len(toks) - 1; j >= 0; j-- {
-			t := toks[j]
-			switch t.k {
-			case kPunct:
-				x := t.text(src)
-				return x != ")" && x != "]" && x != "}"
-			case kIdent:
-				return regexAfterWord[t.text(src)]
-			default:
-				return false
-			}
+		if len(toks) == 0 {
+			return true
 		}
-		return true
+		t := toks[len(toks)-1]
+		switch t.k {
+		case kPunct:
+			x := t.text(src)
+			return x != ")" && x != "]" && x != "}"
+		case kIdent:
+			return regexAfterWord[t.text(src)]
+		default:
+			return false
+		}
 	}
 	emit := func(k kind, s, e int) { toks = append(toks, tok{k: k, s: s, e: e, depth: len(stack)}) }
 	// template scans template text from i (just after ` or the } closing a
