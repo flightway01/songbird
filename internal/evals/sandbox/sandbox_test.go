@@ -188,3 +188,13 @@ func TestNewUnsafe(t *testing.T) {
 		t.Fatalf("%v %v", r, err)
 	}
 }
+
+func TestRejectedIsAnError(t *testing.T) {
+	r := rejected(Result{ExitCode: 65, Output: []byte("sandbox-exec: syntax error in profile\nmore")})
+	if r.Err == nil || !strings.Contains(r.Err.Error(), "syntax error in profile") {
+		t.Fatalf("%+v", r)
+	}
+	if r := rejected(Result{ExitCode: 1, Output: []byte("--- FAIL: TestX")}); r.Err != nil {
+		t.Fatal("a test failure became an error")
+	}
+}

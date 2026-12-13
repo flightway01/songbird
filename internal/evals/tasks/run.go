@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -36,6 +37,10 @@ type Result struct {
 	PromptTokens     int    `json:"prompt_tokens,omitempty"`
 	CompletionTokens int    `json:"completion_tokens,omitempty"`
 	Finish           string `json:"finish,omitempty"`
+
+	// Slept counts attempts (model calls or test runs) thrown away and run
+	// again because the machine slept during them.
+	Slept int `json:"slept,omitempty"`
 
 	Reply  string `json:"reply,omitempty"`
 	Output string `json:"output,omitempty"`
@@ -87,12 +92,18 @@ func RunModel(ctx context.Context, ts []Task, o RunOptions) ([]Result, error) {
 		i     int
 		reply model.Reply
 		err   error
+		slept int
 	}
 	results := make([]Result, len(ts))
 	calls := make(chan int)
 	graded := make(chan answered)
 	var mu sync.Mutex
 	done := 0
+	// An engine fault (sandbox, copy, toolchain) stops the run: it is not
+	// the model's failure and must not be scored as one.
+	var engineErr error
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
 	record := func(i int, r Result) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -113,11 +124,23 @@ func RunModel(ctx context.Context, ts []Task, o RunOptions) ([]Result, error) {
 			defer callers.Done()
 			for i := range calls {
 				t := ts[i]
-				rep, err := o.Client.Chat(ctx, model.Request{
-					Model: o.Call, System: System, User: t.Prompt, MaxTokens: o.MaxTokens,
-					Temperature: o.Temperature, Seed: t.Seed, Extra: o.Extra, Timeout: o.Timeout,
-				})
-				graded <- answered{i, rep, err}
+				var rep model.Reply
+				var err error
+				slept := 0
+				for {
+					sp := startSpan()
+					rep, err = o.Client.Chat(ctx, model.Request{
+						Model: o.Call, System: System, User: t.Prompt, MaxTokens: o.MaxTokens,
+						Temperature: o.Temperature, Seed: t.Seed, Extra: o.Extra, Timeout: o.Timeout,
+					})
+					gap := sp.slept()
+					if gap == 0 || slept == maxSleepRetries || ctx.Err() != nil {
+						break
+					}
+					slept++
+					logf("%s %s: the machine slept for %s during the model call; asking again", o.Model, t.ID, gap.Round(time.Second))
+				}
+				graded <- answered{i, rep, err, slept}
 			}
 		}()
 	}
@@ -132,7 +155,7 @@ func RunModel(ctx context.Context, ts []Task, o RunOptions) ([]Result, error) {
 					Call: o.Call, Endpoint: o.Endpoint, Time: time.Now().UTC(),
 					TTFBms: a.reply.TTFB.Milliseconds(), ModelMs: a.reply.Total.Milliseconds(),
 					PromptTokens: a.reply.PromptTokens, CompletionTokens: a.reply.CompletionTokens,
-					Finish: a.reply.FinishReason, Reply: a.reply.Text}
+					Finish: a.reply.FinishReason, Reply: a.reply.Text, Slept: a.slept}
 				eng := o.Engines[t.Repo]
 				if eng != nil {
 					r.Sandbox = eng.Runner.Name()
@@ -149,6 +172,19 @@ func RunModel(ctx context.Context, ts []Task, o RunOptions) ([]Result, error) {
 					g := eng.GradeReply(ctx, t, a.reply.Text)
 					r.GradeMs = time.Since(start).Milliseconds()
 					r.Passed, r.Reason, r.Detail, r.Output = g.Passed, g.Reason, g.Detail, g.Output
+					r.Slept += g.Slept
+					if g.Err != nil {
+						mu.Lock()
+						if engineErr == nil {
+							engineErr = fmt.Errorf("task %s: %w", t.ID, g.Err)
+						}
+						mu.Unlock()
+						stop()
+						continue
+					}
+				}
+				if ctx.Err() != nil {
+					continue
 				}
 				record(a.i, r)
 			}
@@ -167,6 +203,9 @@ func RunModel(ctx context.Context, ts []Task, o RunOptions) ([]Result, error) {
 	callers.Wait()
 	close(graded)
 	graders.Wait()
+	if engineErr != nil {
+		return results[:0], engineErr
+	}
 	if err := ctx.Err(); err != nil {
 		return results[:0], err
 	}

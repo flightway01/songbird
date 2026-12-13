@@ -79,3 +79,29 @@ func TestExampleFileParses(t *testing.T) {
 		t.Fatalf("%+v", c.Models)
 	}
 }
+
+// A relative data_dir and repo path, with the config file itself named by a
+// relative path, must still come out absolute.
+func TestRelativePathsBecomeAbsolute(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "evals.yaml"), []byte(strings.Replace(good, "data_dir: data", "data_dir: ./evals-data", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	c, err := Load("evals.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, _ := filepath.EvalSymlinks(dir)
+	for _, p := range []string{c.DataDir, c.Repos[0].Path} {
+		if !filepath.IsAbs(p) {
+			t.Fatalf("%q is not absolute", p)
+		}
+		if r, _ := filepath.EvalSymlinks(filepath.Dir(p)); !strings.HasPrefix(r, filepath.Dir(real)) {
+			t.Fatalf("%q is not under the config's directory %q", p, dir)
+		}
+	}
+	if filepath.Base(c.DataDir) != "evals-data" {
+		t.Fatalf("data_dir %q", c.DataDir)
+	}
+}

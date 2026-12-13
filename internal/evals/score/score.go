@@ -130,8 +130,9 @@ func Cells(rs []tasks.Result, modelOrder []string) []Cell {
 	return out
 }
 
-// Render formats cells as a plain-text table.
-func Render(cells []Cell) string {
+// Render formats cells as a plain-text table. A cell with fewer than
+// minTasks tasks says so; 0 turns the note off.
+func Render(cells []Cell, minTasks int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%-12s %-9s %-10s %5s %6s %6s  %-13s %8s %8s %9s  %s\n",
 		"repo", "kind", "model", "run", "passed", "rate", "95% interval", "median", "p90", "tokens", "failures")
@@ -150,6 +151,9 @@ func Render(cells []Cell) string {
 		fmt.Fprintf(&b, "%-12s %-9s %-10s %5d %6d %5.0f%%  %4.0f%% - %3.0f%% %8s %8s %9d  %s\n",
 			c.Repo, c.Kind, c.Model, c.Run, c.Passed, 100*c.Rate, 100*c.Low, 100*c.High,
 			secs(c.Median), secs(c.P90), c.PromptTokens+c.CompletionTokens, strings.Join(fails, ", "))
+		if c.Run < minTasks {
+			b.WriteString("    too few to decide: " + TooFew(c.Run, minTasks) + "\n")
+		}
 	}
 	return b.String()
 }

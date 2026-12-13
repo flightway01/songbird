@@ -30,6 +30,9 @@ type Unit struct {
 	Target string `json:"target"`
 	// BodyLines counts the lines strictly between the body's braces.
 	BodyLines int `json:"body_lines"`
+	// TimeoutMs, when set, is the wall-clock limit for one run of this
+	// unit's tests, derived from how long they took on the clean tree.
+	TimeoutMs int64 `json:"timeout_ms,omitempty"`
 }
 
 // Mutant is one small edit to a file: replace Len bytes at Offset with With.

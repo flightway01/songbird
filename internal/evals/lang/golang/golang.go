@@ -520,11 +520,15 @@ func (a *Adapter) Test(u lang.Unit, ws lang.Workspace) (lang.TestCmd, error) {
 		return lang.TestCmd{}, t.err
 	}
 	return lang.TestCmd{
-		Args: []string{"go", "test", "-count=1", "-vet=off", "-timeout=" + a.TestTimeout, u.Target},
+		// -trimpath keeps the workspace's random directory out of the build
+		// cache keys, so every run reuses what the baseline compiled into the
+		// warm cache instead of compiling the repo's packages again.
+		Args: []string{"go", "test", "-count=1", "-vet=off", "-trimpath", "-timeout=" + a.TestTimeout, u.Target},
 		Env: []string{
 			"GOCACHE=" + ws.Cache,
 			"GOMODCACHE=" + t.modcache,
-			"GOPATH=" + filepath.Join(ws.Tmp, "gopath"),
+			// Fixed, not per workspace, so it cannot change cache keys.
+			"GOPATH=" + filepath.Join(filepath.Dir(t.modcache), "gopath-unused"),
 			"GOFLAGS=-mod=readonly",
 			"GOPROXY=off",
 			"GOSUMDB=off",

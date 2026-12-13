@@ -214,6 +214,9 @@ func readJSONL[T any](path string) ([]T, error) {
 // workspace makes a throwaway copy of the snapshot. cache, when set, is
 // cloned in as the private build cache. The caller must call cleanup.
 func (l Layout) workspace(snapshot, cache string, wantCache bool) (lang.Workspace, func(), error) {
+	if !filepath.IsAbs(l.Dir) {
+		return lang.Workspace{}, nil, fmt.Errorf("data directory %q is not an absolute path", l.Dir)
+	}
 	if err := os.MkdirAll(l.Work(), 0o700); err != nil {
 		return lang.Workspace{}, nil, err
 	}

@@ -55,6 +55,10 @@ type Repo struct {
 	MaxUnits int `yaml:"max_units"`
 	// MaxResearch caps research questions.
 	MaxResearch int `yaml:"max_research"`
+	// AllowLoopback lets this repo's tests use 127.0.0.1 in the sandbox
+	// (tests that start a local server). It also lets model-written code
+	// reach other services on this machine, so it is off by default.
+	AllowLoopback bool `yaml:"allow_loopback"`
 }
 
 // Endpoint is an OpenAI-style service.
@@ -136,7 +140,13 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	base := filepath.Dir(path)
+	// Relative paths resolve against the file's own directory, made
+	// absolute: the sandbox needs absolute paths, and the command may run
+	// from anywhere.
+	base, err := filepath.Abs(filepath.Dir(path))
+	if err != nil {
+		return nil, fmt.Errorf("evals config: %w", err)
+	}
 	abs := func(p string) string {
 		if p == "" || filepath.IsAbs(p) {
 			return p
