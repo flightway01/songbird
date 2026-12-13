@@ -500,3 +500,12 @@ backends:
   - {id: b, kind: anthropic, base_url: "http://127.0.0.1", where: own, models: [m], reasoning_effort: send}
 `), `backends[0].reasoning_effort: must be send or drop, got "maybe"`, "backends[1].reasoning_effort: only applies to openai backends")
 }
+
+func TestOnRecordFailure(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(writeFile(t, minimal), noEnv)
+	if err != nil || cfg.Log.OnRecordFailure != RecordRefuse {
+		t.Fatalf("default: %v %v", cfg, err)
+	}
+	wantAll(t, errorsOf(t, "log: {on_record_failure: ignore}\n"+minimal), `log.on_record_failure: must be refuse or continue, got "ignore"`)
+}

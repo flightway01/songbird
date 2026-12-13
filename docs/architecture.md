@@ -271,6 +271,14 @@ Anthropic-style backend's input tokens plus its cache-read and cache-write token
 `tokens_cache_write` are the parts of that total read from and written to the cache. What the client
 receives is in its own protocol's convention and is not changed by this.
 
+Nothing on the request path waits on disk without a bound. A key lookup waits at most 5 seconds (then 503);
+"last used" is written in the background; a route record or log line waits at most 2 seconds, and while a
+write is stuck further writes fail at once rather than queue. What happens while the route record cannot be
+written is a setting, `log.on_record_failure`: `refuse` (the default) answers new requests 503 in the client's
+protocol and makes `/readyz` report not ready, while requests already streaming finish; `continue` serves
+requests unrecorded and logs how many. The failure and the recovery are each logged once, and the first
+record written after the disk recovers brings the gateway back without a restart.
+
 Never recorded: prompts, completions, tool arguments, key secrets, backend credentials. Field names, block
 types, tool names and ids chosen by a client or backend are not recorded either: reasons use fixed wording, and
 a refusal sent back to the client may name its own field while the record's reason does not. The model name

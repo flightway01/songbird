@@ -74,6 +74,10 @@ func loadConfig(name, path string, stderr io.Writer) (*config.Config, bool) {
 
 // runConfig is `songbird config check [--config FILE]`.
 func runConfig(_ context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && isHelp(args[0]) {
+		fmt.Fprintln(stdout, "usage: songbird config check [--config FILE]")
+		return ExitOK
+	}
 	if len(args) == 0 || args[0] != "check" {
 		fmt.Fprintln(stderr, "usage: songbird config check [--config FILE]")
 		return ExitUsage
@@ -127,6 +131,7 @@ func runServe(ctx context.Context, args []string, _, stderr io.Writer) int {
 const keysUsage = `usage:
   songbird keys create --name NAME [--team TEAM] [--repo REPO] [--expires 90d] [--config FILE | --data-dir DIR]
   songbird keys list [--json] [--config FILE | --data-dir DIR]
+  songbird keys create ... --repo REPO --repo-locked   (refuse requests naming another repo)
   songbird keys revoke ID [--config FILE | --data-dir DIR]`
 
 // runKeys is `songbird keys create|list|revoke`.
@@ -134,6 +139,10 @@ func runKeys(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, keysUsage)
 		return ExitUsage
+	}
+	if isHelp(args[0]) {
+		fmt.Fprintln(stdout, keysUsage)
+		return ExitOK
 	}
 	sub := args[0]
 	fs := newFlagSet("keys "+sub, stderr)

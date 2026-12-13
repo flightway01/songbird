@@ -29,6 +29,9 @@ type Verifier struct {
 	cache   map[string]cachedKey
 	touched map[string]time.Time
 
+	lookupTimeout time.Duration // StoreTimeout when 0; tests shorten it
+	slots         chan struct{} // lookups in flight, at most maxLookups
+
 	touches chan touch
 	done    chan struct{}
 	wg      sync.WaitGroup
@@ -67,6 +70,7 @@ func NewVerifier(s store.Store, o VerifierOptions) *Verifier {
 		cache:   map[string]cachedKey{},
 		touched: map[string]time.Time{},
 		touches: make(chan touch, 256),
+		slots:   make(chan struct{}, maxLookups),
 		done:    make(chan struct{}),
 	}
 	if v.now == nil {
@@ -132,7 +136,7 @@ func (v *Verifier) lookup(ctx context.Context, id string, now time.Time) (store.
 			return c.rec, nil
 		}
 	}
-	rec, err := v.store.GetKey(ctx, id)
+	rec, err := v.getKey(ctx, id)
 	missing := errors.Is(err, store.ErrNotFound)
 	if err != nil && !missing {
 		return store.Key{}, err
@@ -155,6 +159,63 @@ func (v *Verifier) lookup(ctx context.Context, id string, now time.Time) (store.
 		v.mu.Unlock()
 	}
 	return rec, err
+}
+
+// StoreTimeout bounds one key lookup in the store. A store that does not
+// answer in time (a stalled disk) fails the request with a storage error
+// instead of holding it.
+const StoreTimeout = 5 * time.Second
+
+// maxLookups bounds lookups in flight, so a stalled store cannot gather an
+// unbounded number of waiting goroutines.
+const maxLookups = 64
+
+// ErrStoreSlow means the store did not answer a key lookup in time, or too
+// many lookups were already waiting on it.
+var ErrStoreSlow = errors.New("key store did not answer in time")
+
+// getKey reads a key with a hard bound on the wait: the read runs in its own
+// goroutine, which finishes on its own once the store answers. Waiting for
+// a free lookup slot counts against the same bound.
+func (v *Verifier) getKey(ctx context.Context, id string) (store.Key, error) {
+	ctx, cancel := context.WithTimeout(ctx, v.storeTimeout())
+	select {
+	case v.slots <- struct{}{}:
+	case <-ctx.Done():
+		cancel()
+		if ctx.Err() == context.DeadlineExceeded {
+			return store.Key{}, ErrStoreSlow
+		}
+		return store.Key{}, ctx.Err()
+	}
+	type result struct {
+		k   store.Key
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		defer func() { <-v.slots }()
+		k, err := v.store.GetKey(ctx, id)
+		ch <- result{k, err}
+	}()
+	select {
+	case r := <-ch:
+		cancel()
+		return r.k, r.err
+	case <-ctx.Done():
+		cancel()
+		if ctx.Err() == context.DeadlineExceeded {
+			return store.Key{}, ErrStoreSlow
+		}
+		return store.Key{}, ctx.Err()
+	}
+}
+
+func (v *Verifier) storeTimeout() time.Duration {
+	if v.lookupTimeout > 0 {
+		return v.lookupTimeout
+	}
+	return StoreTimeout
 }
 
 // touch queues a "last used" write at most once per TouchInterval per key.

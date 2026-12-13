@@ -82,6 +82,48 @@ type Server struct {
 	authFail *authThrottle
 	draining atomic.Bool
 	models   []byte
+
+	// Route record health, for log.on_record_failure.
+	recordFailing  atomic.Bool
+	unrecorded     atomic.Int64
+	lastRecordNote atomic.Int64 // unix nanoseconds of the last "still failing" log line
+}
+
+// refuseUnrecorded reports whether new requests must be refused because
+// the route record cannot be written and the policy is refuse.
+func (s *Server) refuseUnrecorded() bool {
+	if s.cfg.Log.OnRecordFailure == config.RecordContinue {
+		return false
+	}
+	ok, _ := s.records.Healthy()
+	return !ok
+}
+
+// noteRecordWrite logs changes in the route record's health once, not per
+// request: when writes start failing, (with continue) at most once a minute
+// while they keep failing, and when they recover, with how many requests
+// went unrecorded.
+func (s *Server) noteRecordWrite(err error) {
+	if err == nil {
+		if s.recordFailing.Swap(false) {
+			s.logger.Info("route record is writable again", "unrecorded_requests", s.unrecorded.Swap(0))
+		}
+		return
+	}
+	n := s.unrecorded.Add(1)
+	now := s.now().UnixNano()
+	if !s.recordFailing.Swap(true) {
+		effect := "new requests get 503 until a record can be written"
+		if s.cfg.Log.OnRecordFailure == config.RecordContinue {
+			effect = "requests are served without a record"
+		}
+		s.lastRecordNote.Store(now)
+		s.logger.Error("cannot write the route record", "error", err, "on_record_failure", s.cfg.Log.OnRecordFailure, "effect", effect)
+		return
+	}
+	if last := s.lastRecordNote.Load(); now-last >= int64(time.Minute) && s.lastRecordNote.CompareAndSwap(last, now) {
+		s.logger.Warn("route record still cannot be written", "unrecorded_requests", n, "error", err)
+	}
 }
 
 // New checks the options and builds a Server.
@@ -198,7 +240,7 @@ func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	if s.draining.Load() || s.store.Ping(ctx) != nil {
+	if s.draining.Load() || s.refuseUnrecorded() || s.store.Ping(ctx) != nil {
 		writeJSON(w, http.StatusServiceUnavailable, []byte(`{"status":"not ready"}`+"\n"))
 		return
 	}
@@ -361,6 +403,10 @@ func NewLogger(w io.Writer, level, format string) *slog.Logger {
 		lv = slog.LevelInfo
 	}
 	opts := &slog.HandlerOptions{Level: lv}
+	// A log destination that stops taking bytes (a full disk, a pipe nobody
+	// reads) must not hold requests: each line waits at most a bounded time
+	// and is dropped after that.
+	w = record.NewBounded(w)
 	if format == "text" {
 		return slog.New(slog.NewTextHandler(w, opts))
 	}

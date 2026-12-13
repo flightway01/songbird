@@ -102,6 +102,9 @@ func (c *Config) Validate() Errors {
 	if !slices.Contains([]string{"json", "text"}, c.Log.Format) {
 		add("log.format", "must be json or text, got %q", c.Log.Format)
 	}
+	if c.Log.OnRecordFailure != RecordRefuse && c.Log.OnRecordFailure != RecordContinue {
+		add("log.on_record_failure", "must be refuse or continue, got %q", c.Log.OnRecordFailure)
+	}
 	if strings.TrimSpace(c.Log.RouteRecord) == "" {
 		add("log.route_record", "required: \"stdout\" or a file path")
 	}

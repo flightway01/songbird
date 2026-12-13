@@ -213,3 +213,18 @@ func TestKeysRepoLockAndLabels(t *testing.T) {
 		t.Errorf("json list: %q", out)
 	}
 }
+
+func TestHelpExitsZero(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{
+		{"--help"}, {"-h"}, {"help"}, {"help", "keys"},
+		{"serve", "--help"}, {"config", "--help"}, {"config", "check", "--help"},
+		{"keys", "--help"}, {"keys", "-h"}, {"keys", "create", "--help"}, {"keys", "list", "--help"},
+		{"keys", "revoke", "--help"}, {"version", "--help"},
+	} {
+		code, out, errOut := run(args...)
+		if code != ExitOK || out+errOut == "" {
+			t.Errorf("%v: exit %d, output %q", args, code, out+errOut)
+		}
+	}
+}

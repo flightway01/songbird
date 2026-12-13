@@ -36,6 +36,13 @@ log:
   # The route record: one JSON line per request, never any content.
   # "stdout", or a file path (opened append-only, mode 0600).
   route_record: stdout
+  # When the route record cannot be written (a full or stalled disk, a pipe
+  # nobody reads). Each write waits at most 2s either way.
+  #   refuse:   new requests get 503 and /readyz says not ready until a
+  #             record can be written again; streams already running finish.
+  #   continue: requests are served unrecorded; the count is logged.
+  # The failure and the recovery are each logged once. No restart needed.
+  on_record_failure: refuse
 
 limits:
   max_body_bytes: 33554432          # 32 MB; larger requests get 413

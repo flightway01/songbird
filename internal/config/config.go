@@ -91,7 +91,17 @@ type Log struct {
 	Level       string `yaml:"level"`
 	Format      string `yaml:"format"`
 	RouteRecord string `yaml:"route_record"`
+	// OnRecordFailure is what happens while the route record cannot be
+	// written: "refuse" (default) answers new requests 503 and reports not
+	// ready; "continue" serves them unrecorded and logs how many.
+	OnRecordFailure string `yaml:"on_record_failure"`
 }
+
+// What to do when the route record cannot be written.
+const (
+	RecordRefuse   = "refuse"
+	RecordContinue = "continue"
+)
 
 // Limits are per-request and per-key limits.
 type Limits struct {
@@ -249,9 +259,10 @@ func Default() *Config {
 		},
 		DataDir: "./data",
 		Log: Log{
-			Level:       "info",
-			Format:      "json",
-			RouteRecord: "stdout",
+			Level:           "info",
+			Format:          "json",
+			RouteRecord:     "stdout",
+			OnRecordFailure: RecordRefuse,
 		},
 		Limits: Limits{
 			MaxBodyBytes:            32 << 20,

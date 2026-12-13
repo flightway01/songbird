@@ -16,6 +16,7 @@ package record
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"reflect"
@@ -49,6 +50,9 @@ const (
 	ErrBadRequest      = "bad_request"
 	ErrPanic           = "panic"
 	ErrClientClosed    = "client_closed"
+	// ErrRecordUnavailable: refused because the route record cannot be
+	// written (log.on_record_failure: refuse).
+	ErrRecordUnavailable = "record_unavailable"
 	// ErrClientStalled: the client stopped reading a stream for the idle time.
 	ErrClientStalled = "client_stalled"
 	ErrTimeout       = "timeout"
@@ -166,15 +170,121 @@ func From(ctx context.Context) *Record {
 	return &Record{}
 }
 
-// Writer writes records as JSON lines. It is safe for concurrent use.
+// DefaultWriteTimeout bounds one write.
+const DefaultWriteTimeout = 2 * time.Second
+
+// ErrStalled means a write did not finish within the write timeout; it may
+// still be pending underneath.
+var ErrStalled = errors.New("write did not finish in time")
+
+// Bounded is an io.Writer that never blocks its caller for longer than
+// Timeout: the bytes go to the destination from a separate goroutine, one
+// write at a time, and a caller that cannot get its turn, or whose write
+// does not finish, in time gets ErrStalled. While a write is stuck, further
+// writes fail at once instead of piling up. Healthy reports the outcome of
+// the latest write, so a destination that recovers (space freed, a reader
+// draining the pipe) is healthy again after its next successful write. A
+// write that failed part way is followed by a newline, so the next line
+// starts clean. It is safe for concurrent use.
+type Bounded struct {
+	// Timeout bounds one write; DefaultWriteTimeout when 0.
+	Timeout time.Duration
+
+	w    io.Writer
+	turn chan struct{} // holds a token while a write is in flight
+
+	mu      sync.Mutex
+	err     error // outcome of the latest write; nil when healthy
+	stuck   bool  // a write has outlived its timeout and is still pending
+	pending bool  // a write is in flight
+	partial bool  // the latest failed write may have left half a line
+}
+
+// NewBounded wraps w.
+func NewBounded(w io.Writer) *Bounded {
+	return &Bounded{w: w, turn: make(chan struct{}, 1)}
+}
+
+// Healthy reports whether the latest write succeeded and none is stuck,
+// with the error that made it unhealthy otherwise.
+func (w *Bounded) Healthy() (bool, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stuck {
+		return false, ErrStalled
+	}
+	return w.err == nil, w.err
+}
+
+// Write writes p, waiting at most Timeout. It reports len(p) on success.
+func (w *Bounded) Write(p []byte) (int, error) {
+	timeout := w.Timeout
+	if timeout <= 0 {
+		timeout = DefaultWriteTimeout
+	}
+	w.mu.Lock()
+	if w.stuck {
+		w.mu.Unlock()
+		return 0, ErrStalled
+	}
+	w.mu.Unlock()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case w.turn <- struct{}{}:
+	case <-timer.C:
+		return 0, ErrStalled
+	}
+	b := p
+	w.mu.Lock()
+	if w.partial {
+		b = append([]byte{'\n'}, p...) // end the line a failed write left open
+	}
+	w.pending = true
+	w.mu.Unlock()
+	done := make(chan error, 1)
+	go func() {
+		n, err := w.w.Write(b)
+		w.mu.Lock()
+		w.err, w.stuck, w.pending, w.partial = err, false, false, err != nil && n > 0
+		w.mu.Unlock()
+		<-w.turn
+		done <- err
+	}()
+	finished := func(err error) (int, error) {
+		if err != nil {
+			return 0, err
+		}
+		return len(p), nil
+	}
+	select {
+	case err := <-done:
+		return finished(err)
+	case <-timer.C:
+		w.mu.Lock()
+		// Unless it finished just now, the write is stuck: say so, so
+		// others fail fast until it returns.
+		gone := !w.pending
+		if !gone {
+			w.stuck = true
+		}
+		w.mu.Unlock()
+		if gone {
+			return finished(<-done)
+		}
+		return 0, ErrStalled
+	}
+}
+
+// Writer writes records as JSON lines through a Bounded writer, so a write
+// never blocks a request for longer than Timeout.
 type Writer struct {
-	mu sync.Mutex
-	w  io.Writer
-	c  io.Closer
+	*Bounded
+	c io.Closer
 }
 
 // NewWriter writes records to w.
-func NewWriter(w io.Writer) *Writer { return &Writer{w: w} }
+func NewWriter(w io.Writer) *Writer { return &Writer{Bounded: NewBounded(w)} }
 
 // Open returns a writer for "stdout" or a file path. A file is opened
 // append-only and created with mode 0600.
@@ -186,20 +296,19 @@ func Open(dest string) (*Writer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Writer{w: f, c: f}, nil
+	w := NewWriter(f)
+	w.c = f
+	return w, nil
 }
 
-// Write writes one record as one line.
+// Write writes one record as one line, waiting at most Timeout.
 func (w *Writer) Write(r *Record) error {
 	clipAll(r)
 	b, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	b = append(b, '\n')
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	_, err = w.w.Write(b)
+	_, err = w.Bounded.Write(append(b, '\n'))
 	return err
 }
 

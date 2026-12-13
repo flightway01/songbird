@@ -138,9 +138,7 @@ func (s *Server) record(next http.Handler) http.Handler {
 					rec.FirstByteMS = &ms
 				}
 				rec.BytesOut = rw.bytes
-				if err := s.records.Write(rec); err != nil {
-					s.logger.Error("could not write route record", "request_id", rec.RequestID, "error", err)
-				}
+				s.noteRecordWrite(s.records.Write(rec))
 			})
 		}
 		defer func() {
@@ -155,6 +153,14 @@ func (s *Server) record(next http.Handler) http.Handler {
 			}
 			finish(false)
 		}()
+		if s.refuseUnrecorded() {
+			// Its own record is still attempted on the way out; a success
+			// there is how a recovered disk brings the gateway back.
+			rec.SetError(record.ErrRecordUnavailable)
+			rw.Header().Set("Retry-After", "5")
+			apierr.WriteFor(rw, r, apierr.Unavailable, "the gateway cannot write its route record right now, so it is not accepting requests; retry shortly")
+			return
+		}
 		next.ServeHTTP(rw, r.WithContext(ctx))
 	})
 }

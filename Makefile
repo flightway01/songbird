@@ -35,7 +35,7 @@ endif
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X $(PKG).Version=$(VERSION) -X $(PKG).Commit=$(COMMIT) -X $(PKG).Date=$(DATE)
 
-.PHONY: help check fmt fmt-check vet lint test build vuln secrets prototype-test clean
+.PHONY: help check fmt fmt-check vet lint test build load vuln secrets prototype-test clean
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(firstword $(MAKEFILE_LIST)) | awk -F':.*## ' '{printf "  %-15s %s\n", $$1, $$2}'
@@ -62,6 +62,9 @@ test: ## Tests with the race detector and a coverage summary
 build: ## Build bin/songbird, stamped with version, commit and date
 	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/songbird
 	@./$(BIN) version
+
+load: ## Gateway under 100/500/1000 streamed requests vs a stand-in backend (not part of check)
+	$(GO) test -tags load -count=1 -v -run TestLoad -timeout 20m ./internal/loadtest
 
 vuln: ## govulncheck (needs network; not part of check)
 	$(GO) run $(GOVULNCHECK) ./...

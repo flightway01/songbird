@@ -285,3 +285,35 @@ func TestUnknownIDsCachedNegatively(t *testing.T) {
 		t.Errorf("after the window lookups = %d, want 2", n)
 	}
 }
+
+// stallStore blocks GetKey until released.
+type stallStore struct {
+	store.Store
+	release chan struct{}
+}
+
+func (s *stallStore) GetKey(ctx context.Context, id string) (store.Key, error) {
+	<-s.release
+	return s.Store.GetKey(ctx, id)
+}
+
+func TestLookupBoundedWhenStoreStalls(t *testing.T) {
+	t.Parallel()
+	base := newStore(t)
+	ss := &stallStore{Store: base, release: make(chan struct{})}
+	full, _, _ := Create(context.Background(), base, CreateParams{Name: "a"}, time.Now())
+	v := NewVerifier(ss, VerifierOptions{})
+	v.lookupTimeout = 50 * time.Millisecond
+	defer v.Close()
+	start := time.Now()
+	if _, err := v.Verify(context.Background(), full); !errors.Is(err, ErrStoreSlow) {
+		t.Errorf("stalled store: %v", err)
+	}
+	if el := time.Since(start); el > time.Second {
+		t.Errorf("lookup waited %v", el)
+	}
+	close(ss.release)
+	if _, err := v.Verify(context.Background(), full); err != nil {
+		t.Errorf("after the store recovers: %v", err)
+	}
+}
