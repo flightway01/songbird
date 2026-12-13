@@ -43,9 +43,29 @@ On macOS the runner adds `sandbox-exec`:
 - **Guaranteed by the kernel:** no network at all (loopback included, unless `allow_loopback` is set);
   writes only inside the throwaway copy; no reads of the user's home directory except the toolchain and
   module cache.
+- **Also refused:** setuid programs such as `/bin/ps`. Tests that use them fail in the sandbox (this repo's
+  `internal/pool/agent` reaping test does).
 - **Not guaranteed:** reads elsewhere on the machine (system files, other users' readable files) are
   allowed; CPU and memory are not limited; a process that leaves the process group can outlive the
   timeout; `sandbox-exec` is deprecated by Apple, though still shipped.
+
+A baseline that fails is run again with loopback allowed (the repo's own unmodified code only), so the
+skip says whether the tests need network access or really fail. A repo whose tests start local servers can
+set `allow_loopback: true` for itself; that also lets model-written code reach other services on the machine.
+
+A fault of the engine itself (a relative data directory, a profile the sandbox refused, a missing
+toolchain, a failed copy) stops the command with an error; it is never counted as failing tests.
+
+**Build cache.** Each snapshot has one warm Go build cache, written only by baseline runs of the repo's own
+unmodified code. Every other run gets a copy-on-write clone of it and the clone is deleted afterwards, so a
+model-written run cannot poison a cache a later run trusts. Runs use `-trimpath`, so the throwaway copy's
+directory is not part of the cache keys and the warm cache is actually reused. Each run of changed code is
+limited to five times the clean tree's warm test time plus 20 s (never more than `test_timeout`), so a
+stub or mutant that makes the tests hang costs seconds, not the full timeout.
+
+**Sleep.** If the wall clock moves more than 5 s further than the monotonic clock during a model call or a
+test run, the machine slept: the attempt is thrown away, run again (up to three times) and counted in the
+result's `slept` field.
 
 Linux isolation (namespaces or containers) is a later phase. Until then Linux has only
 `--unsafe-no-sandbox`, which prints a warning.

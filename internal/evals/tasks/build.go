@@ -136,12 +136,13 @@ func Build(ctx context.Context, l Layout, o BuildOptions) (Manifest, []Task, err
 	slices.Sort(order)
 	good := map[string]bool{}
 	why := map[string]string{}
+	tookBy := map[string]time.Duration{}
 	for _, p := range order {
-		ok, reason, err := baseline(ctx, eng, o.Diagnose, p)
+		ok, reason, took, err := baseline(ctx, eng, o.Diagnose, p)
 		if err != nil {
 			return m, nil, err
 		}
-		good[p], why[p] = ok, reason
+		good[p], why[p], tookBy[p] = ok, reason, took
 		status := "passes"
 		if !ok {
 			status = "skipped: " + reason
@@ -161,6 +162,11 @@ func Build(ctx context.Context, l Layout, o BuildOptions) (Manifest, []Task, err
 			continue
 		}
 		u.Target = strings.Join(t, " ")
+		var sum time.Duration
+		for _, p := range t {
+			sum += tookBy[p]
+		}
+		u.TimeoutMs = RunLimit(sum, o.TestTimeout).Milliseconds()
 		ready = append(ready, u)
 	}
 
@@ -267,38 +273,49 @@ const (
 	WhyNetwork = "its tests need network access the sandbox denies (allow_loopback would include them)"
 	WhyTimeout = "its tests time out in the sandbox"
 	WhyFlaky   = "its tests pass, then fail, on the clean tree"
-	WhyFail    = "its tests fail on the clean tree"
+	WhyFail    = "its tests fail on the clean tree in the sandbox, loopback allowed or not"
 )
 
 // baseline runs a test target twice on the clean tree. An error is the
 // engine's own fault (sandbox, copy, toolchain) and must stop the build.
-func baseline(ctx context.Context, eng *Engine, diagnose sandbox.Runner, target string) (bool, string, error) {
+// RunLimit is the wall-clock limit for one test run of code under test,
+// from how long a warm run took on the clean tree: generous, but a stub or
+// mutant that makes the tests hang costs seconds, not the full timeout.
+func RunLimit(baseline, ceiling time.Duration) time.Duration {
+	d := 5*baseline + 20*time.Second
+	if ceiling > 0 && d > ceiling {
+		d = ceiling
+	}
+	return d
+}
+
+func baseline(ctx context.Context, eng *Engine, diagnose sandbox.Runner, target string) (bool, string, time.Duration, error) {
 	u := lang.Unit{Target: target}
 	r1 := eng.runTests(ctx, u, "", nil, true)
 	if r1.Err != nil {
-		return false, "", fmt.Errorf("baseline of %s could not run (a sandbox or setup problem, not a test failure): %w", target, r1.Err)
+		return false, "", 0, fmt.Errorf("baseline of %s could not run (a sandbox or setup problem, not a test failure): %w", target, r1.Err)
 	}
 	if r1.Passed {
 		r2 := eng.RunTests(ctx, u, "", nil)
 		if r2.Err != nil {
-			return false, "", fmt.Errorf("baseline of %s could not run (a sandbox or setup problem, not a test failure): %w", target, r2.Err)
+			return false, "", 0, fmt.Errorf("baseline of %s could not run (a sandbox or setup problem, not a test failure): %w", target, r2.Err)
 		}
 		if r2.Passed {
-			return true, "", nil
+			return true, "", r2.Duration, nil
 		}
-		return false, WhyFlaky, nil
+		return false, WhyFlaky, 0, nil
 	}
 	if diagnose != nil {
 		d := *eng
 		d.Runner = diagnose
 		if r := d.RunTests(ctx, u, "", nil); r.Err == nil && r.Passed {
-			return false, WhyNetwork, nil
+			return false, WhyNetwork, 0, nil
 		}
 	}
 	if r1.TimedOut {
-		return false, WhyTimeout, nil
+		return false, WhyTimeout, 0, nil
 	}
-	return false, WhyFail, nil
+	return false, WhyFail, 0, nil
 }
 
 // verifyUnit makes a build task and a verify task for u, keeping each only

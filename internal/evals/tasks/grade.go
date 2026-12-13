@@ -75,9 +75,15 @@ func (e *Engine) runTestsOnce(ctx context.Context, u lang.Unit, file string, con
 	if err != nil {
 		return TestRun{Err: err}
 	}
+	timeout := e.TestTimeout
+	if u.TimeoutMs > 0 {
+		if d := time.Duration(u.TimeoutMs) * time.Millisecond; timeout <= 0 || d < timeout {
+			timeout = d
+		}
+	}
 	res := e.Runner.Run(ctx, sandbox.Spec{
 		Root: ws.Root, Dir: ws.Repo, Args: tc.Args, Env: tc.Env, Path: tc.Path, ReadPaths: tc.ReadPaths,
-		Timeout: e.TestTimeout, OutputCap: e.OutputCap,
+		Timeout: timeout, OutputCap: e.OutputCap,
 	})
 	tr := TestRun{Passed: res.OK(), TimedOut: res.TimedOut, Output: string(res.Output), Duration: res.Duration, Err: res.Err}
 	if !tr.Passed && !tr.TimedOut {

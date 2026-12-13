@@ -435,13 +435,19 @@ test('wrong on purpose', () => { assert.equal(magnitude(-1), 2); });
 		"test/net.test.mjs":    WhyNetwork,
 		"test/broken.test.mjs": WhyFail,
 	} {
-		ok, why, err := baseline(context.Background(), eng, loop, target)
+		ok, why, _, err := baseline(context.Background(), eng, loop, target)
 		if err != nil || ok != (want == "") || why != want {
 			t.Errorf("%s: ok=%v why=%q err=%v, want %q", target, ok, why, err, want)
 		}
 	}
 	eng.Runner = loop
-	if ok, why, _ := baseline(context.Background(), eng, nil, "test/net.test.mjs"); !ok {
+	if ok, why, _, _ := baseline(context.Background(), eng, nil, "test/net.test.mjs"); !ok {
 		t.Errorf("with loopback allowed: %s", why)
+	}
+}
+
+func TestRunLimit(t *testing.T) {
+	if RunLimit(time.Second, 2*time.Minute) != 25*time.Second || RunLimit(time.Minute, 2*time.Minute) != 2*time.Minute {
+		t.Fatal("RunLimit")
 	}
 }
