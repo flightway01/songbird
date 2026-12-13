@@ -189,7 +189,7 @@ type prepared struct {
 // protocol gets the client's bytes with only the model changed; any other
 // is translated, which may refuse.
 func (h *relay) prepare(t routing.Target, body *backend.Body) (prepared, error) {
-	if t.Backend.Kind == h.protocol.String() {
+	if t.Backend.Protocol() == h.protocol.String() {
 		return prepared{ep: h.endpoint, payload: body.WithModel(t.Model)}, nil
 	}
 	o := translateOptions(t.Backend)
@@ -239,7 +239,7 @@ func (h *relay) attempt(w http.ResponseWriter, r *http.Request, dec routing.Deci
 			}
 			return reason
 		}
-		if h.endpoint == backend.CountTokens && t.Backend.Kind != h.protocol.String() {
+		if h.endpoint == backend.CountTokens && t.Backend.Protocol() != h.protocol.String() {
 			h.setRoute(w, rec, dec, t, reasonFor()+"; token count estimated locally, "+t.Backend.ID+" cannot count")
 			h.estimate(w, r, body)
 			return
@@ -250,7 +250,7 @@ func (h *relay) attempt(w http.ResponseWriter, r *http.Request, dec routing.Deci
 			if !ok {
 				ref = &translate.Refusal{Field: "body", Reason: err.Error()}
 			}
-			msg := fmt.Sprintf("%s (the route leads to %s, an %s-style backend, and this cannot be translated faithfully)", ref.Error(), t.Name(), t.Backend.Kind)
+			msg := fmt.Sprintf("%s (the route leads to %s, an %s-style backend, and this cannot be translated faithfully)", ref.Error(), t.Name(), t.Backend.Protocol())
 			if refusal == "" {
 				refusal = msg
 			}
