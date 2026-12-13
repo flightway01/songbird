@@ -1,0 +1,14 @@
+$ songbird explain "where is the peer table pruned?"
+repo:   (unknown)  [none]
+        scores: org llm concept=0; SONGBIRD MAIN (NOVEMBER)=0
+kind:   research  [keywords]
+row:    */research
+route:  qwen3.5:9b
+reason: repo unknown; pooled research row: no local model reached 80% on research tasks across all repos (best: qwen3.5:9b, 4 of 8); no frontier model configured, so using the best-scoring local model qwen3.5:9b
+
+$ songbird explain "add a retry" --repo "org llm concept" --task build
+repo:   org llm concept  [header]
+kind:   build  [header]
+row:    org llm concept/build
+route:  qwen3.5:9b
+reason: no local model reached 80% on build tasks in org llm concept (best: qwen3.5:9b, 2 of 4); no frontier model configured, so using the best-scoring local model qwen3.5:9b

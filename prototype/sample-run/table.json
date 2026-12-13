@@ -1,0 +1,206 @@
+{
+  "createdAt": "2026-12-13T03:33:27.937Z",
+  "passBar": 0.8,
+  "minGraded": 4,
+  "models": [
+    {
+      "id": "qwen3.5:9b",
+      "where": "local",
+      "scored": true
+    },
+    {
+      "id": "llama3.2:3b",
+      "where": "local",
+      "scored": true
+    }
+  ],
+  "not_run": {},
+  "cells": [
+    {
+      "repo": "org llm concept",
+      "kind": "build",
+      "stats": {
+        "qwen3.5:9b": {
+          "passed": 2,
+          "graded": 4
+        },
+        "llama3.2:3b": {
+          "passed": 0,
+          "graded": 4
+        }
+      },
+      "route": {
+        "model": "qwen3.5:9b",
+        "reason": "no local model reached 80% on build tasks in org llm concept (best: qwen3.5:9b, 2 of 4); no frontier model configured, so using the best-scoring local model qwen3.5:9b",
+        "escalated": false,
+        "fallback": true
+      }
+    },
+    {
+      "repo": "org llm concept",
+      "kind": "verify",
+      "stats": {
+        "qwen3.5:9b": {
+          "passed": 0,
+          "graded": 4
+        },
+        "llama3.2:3b": {
+          "passed": 0,
+          "graded": 4
+        }
+      },
+      "route": {
+        "model": "qwen3.5:9b",
+        "reason": "no local model reached 80% on verify tasks in org llm concept (best: qwen3.5:9b, 0 of 4); no frontier model configured, so using the best-scoring local model qwen3.5:9b",
+        "escalated": false,
+        "fallback": true
+      }
+    },
+    {
+      "repo": "org llm concept",
+      "kind": "research",
+      "stats": {
+        "qwen3.5:9b": {
+          "passed": 1,
+          "graded": 4
+        },
+        "llama3.2:3b": {
+          "passed": 1,
+          "graded": 4
+        }
+      },
+      "route": {
+        "model": "qwen3.5:9b",
+        "reason": "no local model reached 80% on research tasks in org llm concept (best: qwen3.5:9b, 1 of 4); no frontier model configured, so using the best-scoring local model qwen3.5:9b",
+        "escalated": false,
+        "fallback": true
+      }
+    },
+    {
+      "repo": "SONGBIRD MAIN (NOVEMBER)",
+      "kind": "build",
+      "stats": {
+        "qwen3.5:9b": {
+          "passed": 1,
+          "graded": 4
+        },
+        "llama3.2:3b": {
+          "passed": 0,
+          "graded": 4
+        }
+      },
+      "route": {
+        "model": "qwen3.5:9b",
+        "reason": "no local model reached 80% on build tasks in SONGBIRD MAIN (NOVEMBER) (best: qwen3.5:9b, 1 of 4); no frontier model configured, so using the best-scoring local model qwen3.5:9b",
+        "escalated": false,
+        "fallback": true
+      }
+    },
+    {
+      "repo": "SONGBIRD MAIN (NOVEMBER)",
+      "kind": "verify",
+      "stats": {
+        "qwen3.5:9b": {
+          "passed": 0,
+          "graded": 4
+        },
+        "llama3.2:3b": {
+          "passed": 0,
+          "graded": 4
+        }
+      },
+      "route": {
+        "model": "qwen3.5:9b",
+        "reason": "no local model reached 80% on verify tasks in SONGBIRD MAIN (NOVEMBER) (best: qwen3.5:9b, 0 of 4); no frontier model configured, so using the best-scoring local model qwen3.5:9b",
+        "escalated": false,
+        "fallback": true
+      }
+    },
+    {
+      "repo": "SONGBIRD MAIN (NOVEMBER)",
+      "kind": "research",
+      "stats": {
+        "qwen3.5:9b": {
+          "passed": 3,
+          "graded": 4
+        },
+        "llama3.2:3b": {
+          "passed": 2,
+          "graded": 4
+        }
+      },
+      "route": {
+        "model": "qwen3.5:9b",
+        "reason": "no local model reached 80% on research tasks in SONGBIRD MAIN (NOVEMBER) (best: qwen3.5:9b, 3 of 4); no frontier model configured, so using the best-scoring local model qwen3.5:9b",
+        "escalated": false,
+        "fallback": true
+      }
+    }
+  ],
+  "kinds": [
+    {
+      "repo": null,
+      "kind": "build",
+      "stats": {
+        "qwen3.5:9b": {
+          "passed": 3,
+          "graded": 8
+        },
+        "llama3.2:3b": {
+          "passed": 0,
+          "graded": 8
+        }
+      },
+      "route": {
+        "model": "qwen3.5:9b",
+        "reason": "no local model reached 80% on build tasks across all repos (best: qwen3.5:9b, 3 of 8); no frontier model configured, so using the best-scoring local model qwen3.5:9b",
+        "escalated": false,
+        "fallback": true
+      }
+    },
+    {
+      "repo": null,
+      "kind": "verify",
+      "stats": {
+        "qwen3.5:9b": {
+          "passed": 0,
+          "graded": 8
+        },
+        "llama3.2:3b": {
+          "passed": 0,
+          "graded": 8
+        }
+      },
+      "route": {
+        "model": "qwen3.5:9b",
+        "reason": "no local model reached 80% on verify tasks across all repos (best: qwen3.5:9b, 0 of 8); no frontier model configured, so using the best-scoring local model qwen3.5:9b",
+        "escalated": false,
+        "fallback": true
+      }
+    },
+    {
+      "repo": null,
+      "kind": "research",
+      "stats": {
+        "qwen3.5:9b": {
+          "passed": 4,
+          "graded": 8
+        },
+        "llama3.2:3b": {
+          "passed": 3,
+          "graded": 8
+        }
+      },
+      "route": {
+        "model": "qwen3.5:9b",
+        "reason": "no local model reached 80% on research tasks across all repos (best: qwen3.5:9b, 4 of 8); no frontier model configured, so using the best-scoring local model qwen3.5:9b",
+        "escalated": false,
+        "fallback": true
+      }
+    }
+  ],
+  "default": {
+    "model": null,
+    "reason": "repo unknown and no frontier model configured; using the pooled row for the task kind"
+  }
+}

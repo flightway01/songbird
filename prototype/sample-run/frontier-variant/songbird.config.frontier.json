@@ -1,0 +1,35 @@
+{
+  "repos": [
+    "/path/to/org llm concept",
+    "/path/to/SONGBIRD MAIN (NOVEMBER)"
+  ],
+  "models": [
+    {
+      "id": "qwen3.5:9b",
+      "kind": "openai",
+      "baseUrl": "http://localhost:11434/v1",
+      "model": "qwen3.5:9b",
+      "where": "local"
+    },
+    {
+      "id": "llama3.2:3b",
+      "kind": "openai",
+      "baseUrl": "http://localhost:11434/v1",
+      "model": "llama3.2:3b",
+      "where": "local"
+    },
+    {
+      "id": "frontier",
+      "kind": "anthropic",
+      "model": "claude-opus-5-5",
+      "where": "frontier",
+      "apiKeyEnv": "ANTHROPIC_API_KEY"
+    }
+  ],
+  "mapper": "qwen3.5:9b",
+  "passBar": 0.8,
+  "minGraded": 4,
+  "tasksPerCell": 8,
+  "seed": 1,
+  "timeoutMs": 120000
+}

@@ -1,0 +1,29 @@
+repo                      kind      qwen3.5:9b  llama3.2:3b  route     reason
+org llm concept           build     2/4         0/4          frontier  no local model reached 80% on build tasks in org llm concept (best: qwen3.5:9b, 2 of 4); frontier not scored (no key)
+org llm concept           verify    0/4         0/4          frontier  no local model reached 80% on verify tasks in org llm concept (best: qwen3.5:9b, 0 of 4); frontier not scored (no key)
+org llm concept           research  1/4         1/4          frontier  no local model reached 80% on research tasks in org llm concept (best: qwen3.5:9b, 1 of 4); frontier not scored (no key)
+SONGBIRD MAIN (NOVEMBER)  build     1/4         0/4          frontier  no local model reached 80% on build tasks in SONGBIRD MAIN (NOVEMBER) (best: qwen3.5:9b, 1 of 4); frontier not scored (no key)
+SONGBIRD MAIN (NOVEMBER)  verify    0/4         0/4          frontier  no local model reached 80% on verify tasks in SONGBIRD MAIN (NOVEMBER) (best: qwen3.5:9b, 0 of 4); frontier not scored (no key)
+SONGBIRD MAIN (NOVEMBER)  research  3/4         2/4          frontier  no local model reached 80% on research tasks in SONGBIRD MAIN (NOVEMBER) (best: qwen3.5:9b, 3 of 4); frontier not scored (no key)
+(all repos)               build     3/8         0/8          frontier  no local model reached 80% on build tasks across all repos (best: qwen3.5:9b, 3 of 8); frontier not scored (no key)
+(all repos)               verify    0/8         0/8          frontier  no local model reached 80% on verify tasks across all repos (best: qwen3.5:9b, 0 of 8); frontier not scored (no key)
+(all repos)               research  4/8         3/8          frontier  no local model reached 80% on research tasks across all repos (best: qwen3.5:9b, 4 of 8); frontier not scored (no key)
+(unknown repo)            *                                  frontier  repo unknown, so using the frontier model; frontier not scored (no key)
+pass bar 80%, at least 4 graded
+
+$ explain "where is the gossip peer list pruned in mesh-llm-host-runtime?"
+repo:   org llm concept  [index]
+        scores: org llm concept=1 (path:mesh-llm-host-runtime); SONGBIRD MAIN (NOVEMBER)=0
+kind:   research  [keywords]
+row:    org llm concept/research
+route:  frontier
+reason: no local model reached 80% on research tasks in org llm concept (best: qwen3.5:9b, 1 of 4); frontier not scored (no key)
+
+$ explain "write a haiku about routers"
+repo:   (unknown)  [none]
+        scores: org llm concept=0; SONGBIRD MAIN (NOVEMBER)=0
+kind:   build  [keywords]
+row:    default
+route:  frontier
+reason: repo unknown, so using the frontier model; frontier not scored (no key)
+

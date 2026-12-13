@@ -1,0 +1,6 @@
+# Frontier model configured, no key: the router fails loudly instead of switching model.
+# Request: POST /v1/chat/completions with headers x-songbird-repo: org llm concept, x-songbird-task: build
+HTTP/1.1 502 Bad Gateway
+x-songbird-model: frontier
+x-songbird-reason: no local model reached 80% on build tasks in org llm concept (best: qwen3.5:9b, 2 of 4); frontier not scored (no key)
+{"error":{"message":"backend frontier failed (unreachable): no key: env ANTHROPIC_API_KEY is not set","type":"backend_error"}}

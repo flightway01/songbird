@@ -1,0 +1,10 @@
+{
+  "name": "songbird",
+  "version": "0.1.0",
+  "description": "Context-aware model router prototype: map repos, build auto-graded tasks, score local models, route requests.",
+  "type": "module",
+  "private": true,
+  "bin": { "songbird": "bin/songbird.mjs" },
+  "scripts": { "test": "node --test" },
+  "engines": { "node": ">=22" }
+}

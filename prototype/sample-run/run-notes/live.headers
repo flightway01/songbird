@@ -1,0 +1,9 @@
+HTTP/1.1 200 OK
+content-type: application/json
+content-length: 847
+x-songbird-model: qwen3.5:9b
+x-songbird-reason: no local model reached 80% on build tasks in SONGBIRD MAIN (NOVEMBER) (best: qwen3.5:9b, 1 of 4); no frontier model configured, so using the best-scoring local model qwen3.5:9b
+Date: Sun, 13 Dec 2026 03:34:32 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+

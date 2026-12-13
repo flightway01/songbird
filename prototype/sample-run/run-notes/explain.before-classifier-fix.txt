@@ -1,0 +1,24 @@
+$ explain "where is the gossip peer list pruned in mesh-llm-host-runtime?"
+repo:   org llm concept  [index]
+        scores: org llm concept=2 (symbol:peer, symbol:list); SONGBIRD MAIN (NOVEMBER)=0
+kind:   research  [keywords]
+row:    org llm concept/research
+route:  qwen3.5:9b
+reason: no local model reached 80% on research tasks in org llm concept (best: qwen3.5:9b, 1 of 4); no frontier model configured, so using the best-scoring local model qwen3.5:9b
+
+$ explain "review crates/mesh-llm-plugin/src/inference_observation.rs for bugs"
+repo:   org llm concept  [index]
+        scores: org llm concept=1 (path:crates/mesh-llm-plugin/src/inference_observation.rs); SONGBIRD MAIN (NOVEMBER)=0
+kind:   verify  [keywords]
+row:    org llm concept/verify
+route:  qwen3.5:9b
+reason: no local model reached 80% on verify tasks in org llm concept (best: qwen3.5:9b, 0 of 4); no frontier model configured, so using the best-scoring local model qwen3.5:9b
+
+$ explain "add a retry with backoff to callModel in runner/lib/models.mjs"
+repo:   org llm concept  [index]
+        scores: org llm concept=3 (symbol:retry, symbol:with, symbol:backoff); SONGBIRD MAIN (NOVEMBER)=1 (path:runner/lib/models.mjs)
+kind:   build  [keywords]
+row:    org llm concept/build
+route:  qwen3.5:9b
+reason: no local model reached 80% on build tasks in org llm concept (best: qwen3.5:9b, 2 of 4); no frontier model configured, so using the best-scoring local model qwen3.5:9b
+

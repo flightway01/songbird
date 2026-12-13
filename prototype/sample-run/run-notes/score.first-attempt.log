@@ -1,0 +1,63 @@
+probe qwen3.5:9b ...
+  ok (11620 ms). 24 tasks
+    1/24 org llm concept:build:1              PASS 43388ms
+    2/24 org llm concept:build:2              fail 120016ms (timeout: qwen3.5:9b: no answer within 120000 ms)
+    3/24 org llm concept:build:3              PASS 38113ms
+    4/24 org llm concept:build:4              fail 67915ms
+    5/24 org llm concept:verify:1             fail 120008ms (timeout: qwen3.5:9b: no answer within 120000 ms)
+    6/24 org llm concept:verify:2             fail 120005ms (timeout: qwen3.5:9b: no answer within 120000 ms)
+    7/24 org llm concept:verify:3             fail 120011ms (timeout: qwen3.5:9b: no answer within 120000 ms)
+    8/24 org llm concept:verify:4             fail 120004ms (timeout: qwen3.5:9b: no answer within 120000 ms)
+    9/24 org llm concept:research:1           fail 120004ms (timeout: qwen3.5:9b: no answer within 120000 ms)
+   10/24 org llm concept:research:2           fail 120008ms (timeout: qwen3.5:9b: no answer within 120000 ms)
+   11/24 org llm concept:research:3           fail 120029ms (timeout: qwen3.5:9b: no answer within 120000 ms)
+   12/24 org llm concept:research:4           PASS 38563ms
+   13/24 SONGBIRD MAIN (NOVEMBER):build:1     fail 22283ms
+   14/24 SONGBIRD MAIN (NOVEMBER):build:2     PASS 23979ms
+   15/24 SONGBIRD MAIN (NOVEMBER):build:3     fail 33716ms
+   16/24 SONGBIRD MAIN (NOVEMBER):build:4     fail 1072037ms (timeout: qwen3.5:9b: no answer within 120000 ms)
+   17/24 SONGBIRD MAIN (NOVEMBER):verify:1    fail 944533ms (timeout: qwen3.5:9b: no answer within 120000 ms)
+   18/24 SONGBIRD MAIN (NOVEMBER):verify:2    fail 935714ms (timeout: qwen3.5:9b: no answer within 120000 ms)
+   19/24 SONGBIRD MAIN (NOVEMBER):verify:3    fail 1009215ms (timeout: qwen3.5:9b: no answer within 120000 ms)
+   20/24 SONGBIRD MAIN (NOVEMBER):verify:4    fail 566091ms (timeout: qwen3.5:9b: no answer within 120000 ms)
+   21/24 SONGBIRD MAIN (NOVEMBER):research:1  PASS 22674ms
+   22/24 SONGBIRD MAIN (NOVEMBER):research:2  fail 33155ms
+   23/24 SONGBIRD MAIN (NOVEMBER):research:3  PASS 24340ms
+   24/24 SONGBIRD MAIN (NOVEMBER):research:4  PASS 55532ms
+probe llama3.2:3b ...
+  ok (2806 ms). 24 tasks
+    1/24 org llm concept:build:1              fail 1505ms
+    2/24 org llm concept:build:2              fail 1153ms
+    3/24 org llm concept:build:3              fail 1297ms
+    4/24 org llm concept:build:4              fail 1474ms
+    5/24 org llm concept:verify:1             fail 1042ms
+    6/24 org llm concept:verify:2             fail 1073ms
+    7/24 org llm concept:verify:3             fail 1029ms
+    8/24 org llm concept:verify:4             fail 964ms
+    9/24 org llm concept:research:1           fail 777ms
+   10/24 org llm concept:research:2           fail 575ms
+   11/24 org llm concept:research:3           fail 678ms
+   12/24 org llm concept:research:4           PASS 656ms
+   13/24 SONGBIRD MAIN (NOVEMBER):build:1     fail 1218ms
+   14/24 SONGBIRD MAIN (NOVEMBER):build:2     fail 1646ms
+   15/24 SONGBIRD MAIN (NOVEMBER):build:3     fail 973ms
+   16/24 SONGBIRD MAIN (NOVEMBER):build:4     fail 2602ms
+   17/24 SONGBIRD MAIN (NOVEMBER):verify:1    fail 1486ms
+   18/24 SONGBIRD MAIN (NOVEMBER):verify:2    fail 1111ms
+   19/24 SONGBIRD MAIN (NOVEMBER):verify:3    fail 1200ms
+   20/24 SONGBIRD MAIN (NOVEMBER):verify:4    fail 1408ms
+   21/24 SONGBIRD MAIN (NOVEMBER):research:1  PASS 561ms
+   22/24 SONGBIRD MAIN (NOVEMBER):research:2  fail 289ms
+   23/24 SONGBIRD MAIN (NOVEMBER):research:3  PASS 296ms
+   24/24 SONGBIRD MAIN (NOVEMBER):research:4  fail 352ms
+
+repo                      kind      qwen3.5:9b  llama3.2:3b
+SONGBIRD MAIN (NOVEMBER)  build     1/4         0/4
+SONGBIRD MAIN (NOVEMBER)  verify    0/4         0/4
+SONGBIRD MAIN (NOVEMBER)  research  3/4         2/4
+org llm concept           build     2/4         0/4
+org llm concept           verify    0/4         0/4
+org llm concept           research  1/4         1/4
+real 5931.83
+user 0.47
+sys 0.55
