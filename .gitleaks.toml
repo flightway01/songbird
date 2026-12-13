@@ -13,3 +13,9 @@ id = "songbird-api-key"
 description = "Songbird API key"
 regex = '''\bsb_[a-z2-7]{12}_[a-z2-7]{52}\b'''
 keywords = ["sb_"]
+
+# Not part of this checkout: agent worktrees (each is scanned as its own
+# checkout) and third-party packages unpacked by a package manager.
+[[allowlists]]
+description = "paths that are not this checkout's own files"
+paths = ['''(^|/)\.claude/worktrees/''', '''(^|/)node_modules/''']

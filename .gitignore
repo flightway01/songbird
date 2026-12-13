@@ -23,3 +23,6 @@ node_modules/
 
 # OS
 .DS_Store
+
+# Agent worktrees
+.claude/worktrees/

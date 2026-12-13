@@ -15,6 +15,10 @@ GITLEAKS    := github.com/zricethezav/gitleaks/v8@v8.30.1
 # variable is only ever used inside double quotes in shell recipes.
 PROTOTYPE_DIR ?= prototype
 
+# Go files that belong to this checkout: not agent worktrees under .claude/,
+# not anything a package manager unpacked.
+GOFILES := find . -name '*.go' -not -path './.claude/*' -not -path '*/node_modules/*' -print0
+
 BIN     := bin/songbird
 PKG     := github.com/flightway01/songbird/internal/version
 # Only trust git if this directory is the top of its own repository with at
@@ -40,10 +44,10 @@ check: fmt-check vet lint test build secrets prototype-test ## THE one command: 
 	@echo "check: all passed"
 
 fmt: ## Format all Go files in place
-	gofmt -w .
+	$(GOFILES) | xargs -0 gofmt -w
 
 fmt-check: ## Fail if any Go file is not gofmt-formatted
-	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "gofmt needed on:"; echo "$$out"; exit 1; fi; echo "fmt-check: ok"
+	@out="$$($(GOFILES) | xargs -0 gofmt -l)"; if [ -n "$$out" ]; then echo "gofmt needed on:"; echo "$$out"; exit 1; fi; echo "fmt-check: ok"
 
 vet: ## go vet
 	$(GO) vet ./...
