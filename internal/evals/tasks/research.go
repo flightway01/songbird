@@ -17,6 +17,11 @@ type question struct {
 	context []string
 	choices []string
 	answer  int
+	// For loop mode: the question without "here are", the identifier the
+	// question is about, and each option's identifier.
+	loopText string
+	subject  string
+	optIdent []string
 }
 
 const sourceCap = 60 // lines of a function shown as context
@@ -99,11 +104,12 @@ func research(idx lang.Index, rng *rand.Rand, limit int, keep func(file string) 
 		}
 		opts := append([]lang.Func{c}, wrong...)
 		rng.Shuffle(len(opts), func(i, j int) { opts[i], opts[j] = opts[j], opts[i] })
-		var ctx, choices []string
+		var ctx, choices, idents []string
 		answer := -1
 		for i, o := range opts {
 			ctx = append(ctx, o.Source)
 			choices = append(choices, label(o))
+			idents = append(idents, o.Ident)
 			if o.Ident == c.Ident {
 				answer = i
 			}
@@ -114,7 +120,9 @@ func research(idx lang.Index, rng *rand.Rand, limit int, keep func(file string) 
 		}
 		caller = append(caller, question{kind: "caller", key: "caller:" + x.Ident + ":" + c.Ident,
 			text:    fmt.Sprintf("Here are four functions from the repository. Which one calls `%s` (defined in %s)?", x.Ident, x.File),
-			context: ctx, choices: choices, answer: answer})
+			context: ctx, choices: choices, answer: answer,
+			loopText: fmt.Sprintf("Which one of these repository functions calls `%s` (defined in %s) directly?", x.Ident, x.File),
+			subject:  x.Ident, optIdent: idents})
 	}
 	// Which of these does F call?
 	for _, f := range funcs {
@@ -137,13 +145,21 @@ func research(idx lang.Index, rng *rand.Rand, limit int, keep func(file string) 
 			continue
 		}
 		var names []string
+		identOf := map[string]string{label(c): c.Ident}
 		for _, w := range wrong {
 			names = append(names, label(w))
+			identOf[label(w)] = w.Ident
 		}
 		choices, answer := assemble(label(c), names)
+		var idents []string
+		for _, ch := range choices {
+			idents = append(idents, identOf[ch])
+		}
 		callee = append(callee, question{kind: "callee", key: "callee:" + f.Ident + ":" + c.Ident,
 			text:    fmt.Sprintf("Here is `%s` from %s. Which of the listed repository functions does it call directly?", f.Name, f.File),
-			context: []string{shown}, choices: choices, answer: answer})
+			context: []string{shown}, choices: choices, answer: answer,
+			loopText: fmt.Sprintf("Which one of these repository functions does `%s` (in %s) call directly?", f.Name, f.File),
+			subject:  f.Ident, optIdent: idents})
 	}
 	// Which of these types implements interface I (by method names)?
 	for _, it := range idx.Ifaces {
@@ -185,10 +201,11 @@ func research(idx lang.Index, rng *rand.Rand, limit int, keep func(file string) 
 		opts := append([]lang.Type{c}, wrong...)
 		rng.Shuffle(len(opts), func(i, j int) { opts[i], opts[j] = opts[j], opts[i] })
 		ctx := []string{it.Source}
-		var choices []string
+		var choices, idents []string
 		answer := -1
 		for i, o := range opts {
 			choices = append(choices, fmt.Sprintf("`%s` in %s", o.Name, o.File))
+			idents = append(idents, o.Name)
 			ctx = append(ctx, "// methods of "+o.Name+"\n"+strings.Join(o.Sigs, "\n"))
 			if o.Name == c.Name && o.File == c.File {
 				answer = i
@@ -196,7 +213,9 @@ func research(idx lang.Index, rng *rand.Rand, limit int, keep func(file string) 
 		}
 		impl = append(impl, question{kind: "implements", key: "implements:" + it.File + ":" + it.Name + ":" + c.File + ":" + c.Name,
 			text:    fmt.Sprintf("Here is the interface `%s` from %s, followed by the methods of four types. Which type has every method the interface names?", it.Name, it.File),
-			context: ctx, choices: choices, answer: answer})
+			context: ctx, choices: choices, answer: answer,
+			loopText: fmt.Sprintf("Which one of these types has every method that the interface `%s` (in %s) names?", it.Name, it.File),
+			subject:  it.Name, optIdent: idents})
 	}
 	for _, qs := range [][]question{caller, callee, impl} {
 		rng.Shuffle(len(qs), func(i, j int) { qs[i], qs[j] = qs[j], qs[i] })
@@ -258,4 +277,47 @@ func dirOf(p string) string {
 		return p[:i]
 	}
 	return "."
+}
+
+// oneSearch reports whether a single search for the question's subject
+// answers it without reading any code: some line names both the subject
+// and the right option, and no line names the subject and a wrong one (a
+// Go assertion such as "var _ Iface = (*Impl)(nil)" is the usual case).
+// lines holds every line of the repository's text files.
+func oneSearch(q question, lines []string) bool {
+	right, wrong := false, false
+	word := func(line, id string) bool {
+		for i := strings.Index(line, id); i >= 0; {
+			end := i + len(id)
+			if (i == 0 || !isIdent(line[i-1])) && (end == len(line) || !isIdent(line[end])) {
+				return true
+			}
+			j := strings.Index(line[i+1:], id)
+			if j < 0 {
+				return false
+			}
+			i += 1 + j
+		}
+		return false
+	}
+	for _, l := range lines {
+		if !word(l, q.subject) {
+			continue
+		}
+		for i, id := range q.optIdent {
+			if id == q.subject || !word(l, id) {
+				continue
+			}
+			if i == q.answer {
+				right = true
+			} else {
+				wrong = true
+			}
+		}
+	}
+	return right && !wrong
+}
+
+func isIdent(b byte) bool {
+	return b == '_' || b == '$' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }

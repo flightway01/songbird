@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -134,5 +135,37 @@ func TestChatNonStreamingAndErrors(t *testing.T) {
 	defer inStream.Close()
 	if _, err := (&Client{BaseURL: inStream.URL}).Chat(context.Background(), Request{}); err == nil || !strings.Contains(err.Error(), "overloaded") {
 		t.Fatalf("stream error: %v", err)
+	}
+}
+
+func TestChatTools(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &got)
+		if r.Header.Get("x-songbird-task") != "research" {
+			http.Error(w, "no hint", 400)
+			return
+		}
+		w.Header().Set("x-songbird-backend", "local")
+		w.Header().Set("x-songbird-model", "small")
+		io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function",
+			"function":{"name":"read_file","arguments":"{\"path\":\"a.go\"}"}}]},"finish_reason":"tool_calls"}],
+			"usage":{"prompt_tokens":12,"completion_tokens":3}}`)
+	}))
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL}
+	rep, err := c.ChatTools(context.Background(), ToolRequest{Model: "m", Messages: []Message{{Role: "user", Content: "q"}},
+		Tools:   []Tool{{Name: "read_file", Parameters: map[string]any{"type": "object"}}},
+		Headers: map[string]string{"x-songbird-task": "research"}})
+	if err != nil || len(rep.Message.ToolCalls) != 1 || rep.Message.ToolCalls[0].Function.Arguments != `{"path":"a.go"}` ||
+		rep.PromptTokens != 12 || rep.FinishReason != "tool_calls" || rep.Backend != "local" || rep.Model != "small" {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	if got["stream"] != false || len(got["tools"].([]any)) != 1 {
+		t.Errorf("request: %v", got)
+	}
+	if _, err := c.ChatTools(context.Background(), ToolRequest{Model: "m"}); err == nil {
+		t.Error("a 400 is an error")
 	}
 }

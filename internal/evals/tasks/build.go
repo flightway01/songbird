@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -256,19 +257,50 @@ func Build(ctx context.Context, l Layout, o BuildOptions) (Manifest, []Task, err
 	if rejected > 0 {
 		m.Skipped["research: no unique answer with three distinct wrong options"] += rejected
 	}
+	lines, err := textLines(snap)
+	if err != nil {
+		return m, nil, err
+	}
 	for _, q := range qs {
 		id := TaskID("research", src, o.Repo.Name, q.key, o.Seed)
-		out = append(out, Task{
+		t := Task{
 			ID: id, Repo: o.Repo.Name, Commit: src.Commit, Tree: src.Tree, Lang: o.Repo.Lang, Kind: "research",
 			Seed: o.Seed, Question: q.kind, Choices: q.choices, Answer: string(rune('A' + q.answer)),
 			Prompt: researchPrompt(ad.Fence(), q.text, q.context, q.choices),
-		})
+		}
+		if oneSearch(q, lines) {
+			t.OneSearch = true
+			m.Skipped["research (loop mode): one search for the subject answers it"]++
+		} else {
+			t.LoopPrompt = loopResearchPrompt(q.loopText, q.choices)
+		}
+		out = append(out, t)
 	}
 	for i := range out {
 		out[i].Set = SetFor(out[i].ID, o.Seed, o.HeldBackPercent)
 		m.Kept[out[i].Kind]++
 	}
 	return m, out, nil
+}
+
+// textLines reads every line of the snapshot's text files, as the search
+// tool sees them.
+func textLines(snap string) ([]string, error) {
+	root, err := os.OpenRoot(snap)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	tb := &toolbox{root: root}
+	var lines []string
+	err = tb.walk(".", func(p string) bool {
+		b, err := tb.readFile(p)
+		if err == nil && bytes.IndexByte(b[:min(len(b), 8000)], 0) < 0 {
+			lines = append(lines, strings.Split(string(b), "\n")...)
+		}
+		return true
+	})
+	return lines, err
 }
 
 // Skip reasons for a test target whose baseline does not hold.

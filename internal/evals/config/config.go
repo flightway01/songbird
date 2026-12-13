@@ -21,6 +21,17 @@ import (
 // Kinds are the task kinds, in the gateway's vocabulary.
 var Kinds = []string{"build", "verify", "research"}
 
+// Modes: how a task is asked. oneshot puts the code in the prompt and takes
+// one reply; loop gives the model tools over the task's tree and lets it
+// work in steps, as a coding tool does. The two are never pooled.
+const (
+	ModeOneshot = "oneshot"
+	ModeLoop    = "loop"
+)
+
+// Modes lists both.
+var Modes = []string{ModeOneshot, ModeLoop}
+
 // Config is the whole file.
 type Config struct {
 	DataDir string `yaml:"data_dir"`
@@ -90,6 +101,34 @@ type Model struct {
 	// this model (a model that reasons at length needs more of both).
 	MaxTokens int               `yaml:"max_tokens"`
 	Timeout   gwconfig.Duration `yaml:"timeout"`
+	// Loop overrides run.loop for this model; zero fields inherit.
+	Loop Loop `yaml:"loop"`
+}
+
+// Loop limits one loop-mode attempt.
+type Loop struct {
+	// MaxSteps is how many replies the model may give (each a set of tool
+	// calls or the final answer).
+	MaxSteps int `yaml:"max_steps"`
+	// MaxTokens caps prompt and completion tokens over the whole loop.
+	MaxTokens int `yaml:"max_tokens"`
+	// MaxTime caps the wall time of the whole loop, tool runs included.
+	MaxTime gwconfig.Duration `yaml:"max_time"`
+}
+
+// LoopFor returns a model's loop limits, its own values over run.loop.
+func (c *Config) LoopFor(own Loop) Loop {
+	l := c.Run.Loop
+	if own.MaxSteps > 0 {
+		l.MaxSteps = own.MaxSteps
+	}
+	if own.MaxTokens > 0 {
+		l.MaxTokens = own.MaxTokens
+	}
+	if own.MaxTime > 0 {
+		l.MaxTime = own.MaxTime
+	}
+	return l
 }
 
 // Frontier is the target a cell gets when no local model passed, and the
@@ -103,6 +142,7 @@ type Frontier struct {
 	Call      string            `yaml:"call"`
 	MaxTokens int               `yaml:"max_tokens"`
 	Timeout   gwconfig.Duration `yaml:"timeout"`
+	Loop      Loop              `yaml:"loop"`
 }
 
 // Target is the gateway target the frontier names.
@@ -127,6 +167,8 @@ type Bars struct {
 	PassRate   float64 `yaml:"pass_rate"`
 	LowerBound float64 `yaml:"lower_bound"`
 	MinTasks   int     `yaml:"min_tasks"`
+	// Mode is which mode's results decide a cell: loop (default) or oneshot.
+	Mode string `yaml:"mode"`
 }
 
 // Run configures calling models.
@@ -135,6 +177,8 @@ type Run struct {
 	Timeout     gwconfig.Duration `yaml:"timeout"`
 	MaxTokens   int               `yaml:"max_tokens"`
 	Temperature float64           `yaml:"temperature"`
+	// Loop limits each loop-mode attempt.
+	Loop Loop `yaml:"loop"`
 }
 
 // Sandbox configures test runs.
@@ -151,13 +195,14 @@ func Default() *Config {
 		DataDir:         "./songbird-evals",
 		Seed:            1,
 		HeldBackPercent: 30,
-		Bars:            Bars{PassRate: 0.8, LowerBound: 0.6, MinTasks: 20},
+		Bars:            Bars{PassRate: 0.8, LowerBound: 0.6, MinTasks: 20, Mode: ModeLoop},
 		TimeBudget: map[string]gwconfig.Duration{
 			"build":    gwconfig.Duration(120 * time.Second),
 			"verify":   gwconfig.Duration(120 * time.Second),
 			"research": gwconfig.Duration(60 * time.Second),
 		},
-		Run: Run{Concurrency: 1, Timeout: gwconfig.Duration(180 * time.Second), MaxTokens: 2048},
+		Run: Run{Concurrency: 1, Timeout: gwconfig.Duration(180 * time.Second), MaxTokens: 2048,
+			Loop: Loop{MaxSteps: 12, MaxTokens: 64000, MaxTime: gwconfig.Duration(10 * time.Minute)}},
 		Sandbox: Sandbox{TestTimeout: gwconfig.Duration(120 * time.Second), OutputCap: 64 << 10,
 			Concurrency: 4},
 	}
@@ -288,6 +333,22 @@ func (c *Config) Validate() error {
 	}
 	if c.Bars.PassRate <= 0 || c.Bars.PassRate > 1 || c.Bars.LowerBound < 0 || c.Bars.LowerBound > c.Bars.PassRate {
 		add("bars: need 0 < pass_rate <= 1 and 0 <= lower_bound <= pass_rate")
+	}
+	if !slices.Contains(Modes, c.Bars.Mode) {
+		add("bars.mode: must be loop or oneshot, got %q", c.Bars.Mode)
+	}
+	if c.Run.Loop.MaxSteps < 1 || c.Run.Loop.MaxTokens < 1 || c.Run.Loop.MaxTime <= 0 {
+		add("run.loop: max_steps, max_tokens and max_time must be positive")
+	}
+	loops := []Loop{c.Frontier.Loop}
+	for _, m := range c.Models {
+		loops = append(loops, m.Loop)
+	}
+	for _, l := range loops {
+		if l.MaxSteps < 0 || l.MaxTokens < 0 || l.MaxTime < 0 {
+			add("loop limits must not be negative")
+			break
+		}
 	}
 	if c.Bars.MinTasks < 1 {
 		add("bars.min_tasks: must be at least 1")
