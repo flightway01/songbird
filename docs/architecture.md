@@ -299,6 +299,9 @@ on each machine. Code: `internal/pool/{wire,pki,coord,agent,standin}`.
   machines may send heartbeats but get no work and no tunnels.
 - `songbird machines revoke <id>`: every handshake is checked against the registry, and a running coordinator
   closes that machine's connections, open streams included, within a second.
+  The agent, refused at its next handshake, stops its engines at once, logs why (revoked, or certificate
+  expired) and how to re-enrol, and exits non-zero. A coordinator that is merely unreachable is different:
+  the agent keeps its models for `--unreachable-grace` (2 min), then unloads them and keeps trying with backoff.
 
 What this protects against: a stolen or replayed invite (single use, short-lived), a fake coordinator (pin), a
 lost or retired machine (revocation, 24 h certificates), a machine claiming another's identity (the id is in
@@ -322,7 +325,9 @@ desired models down; no heartbeat for `pool.machine_timeout` marks the machine o
 ### Engine and models
 
 The agent runs llama.cpp's `llama-server` (on PATH or `--engine`), one process per loaded model, on loopback,
-health-checked, restarted with backoff, stopped when unloaded; its output goes to a size-capped log file on
+health-checked, restarted with backoff, stopped when unloaded. Each engine runs in its own process group with
+a guard beside it (the same binary in a hidden mode) holding a pipe from the agent; if the agent dies, even by
+SIGKILL, the pipe closes and the guard stops the engine's group, and the agent's next start reaps any leftover; its output goes to a size-capped log file on
 the machine, never to the coordinator. `songbird models add <file> --name X` registers a file by size and
 SHA-256 and links it (never copies it) into the coordinator's store. Agents fetch over mutual TLS with resume
 and check the hash before use; fetched files are kept within `--cache-budget`, least recently used evicted
@@ -341,8 +346,14 @@ coordinator tries another machine), lets in-flight ones finish for up to `--drai
 
 ### Placement and routing
 
-Each registered model has `min_replicas` to `max_replicas` (`pool.models`), placed on approved, eligible
-machines with memory for size × `pool.safety_factor`. A machine that leaves or stops being eligible loses its
+Each registered model has `min_replicas` to `max_replicas` and a `context` in tokens per request (default
+8192) in `pool.models`. The agent starts the engine with that context times its slot count, so every request
+gets the same context whatever the slots, and reports it per model. Placement needs memory for the file ×
+`pool.safety_factor` (weights and working buffers) plus the key/value cache: bytes per token, read from the
+model file's header (2 × layers × key/value heads × head width × 2 bytes), × context × slots. A context beyond
+what the model was trained for is cut to it. A prompt too long for the context is the request's fault: the
+engine's 400 becomes a "prompt too long for this model as served" error in the client's protocol, and the
+machine stays in service. Models go on approved, eligible machines with that memory free. A machine that leaves or stops being eligible loses its
 models, which are placed again. When requests wait longer than `pool.scale_up_wait`, one more replica goes on
 an idle machine; after `pool.scale_down_after` without such waits, one replica above the minimum is removed
 from a machine with nothing in flight, laptops first.

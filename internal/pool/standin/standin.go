@@ -22,7 +22,14 @@ type Options struct {
 	FirstDelay time.Duration
 	// Tag is added to every token so tests can tell engines apart.
 	Tag string
+	// Context, when positive, is the tokens of context per request: a
+	// longer prompt (counted as words plus 5) is refused with a 400 shaped
+	// like the real engine's.
+	Context int
 }
+
+// PromptTokens is the stand-in's token count for a prompt: its words plus 5.
+func PromptTokens(text string) int { return len(strings.Fields(text)) + 5 }
 
 // Engine is a running stand-in handler.
 type Engine struct {
@@ -74,12 +81,32 @@ func (e *Engine) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 	e.inFlight.Add(1)
 	defer e.inFlight.Add(-1)
 	var req struct {
-		Model  string `json:"model"`
-		Stream bool   `json:"stream"`
+		Model    string `json:"model"`
+		Stream   bool   `json:"stream"`
+		Prompt   string `json:"prompt"`
+		Messages []struct {
+			Content any `json:"content"`
+		} `json:"messages"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, `{"error":{"message":"bad json"}}`, http.StatusBadRequest)
 		return
+	}
+	if e.o.Context > 0 {
+		text := req.Prompt
+		for _, m := range req.Messages {
+			if s, ok := m.Content.(string); ok {
+				text += " " + s
+			}
+		}
+		if n := PromptTokens(text); n > e.o.Context {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": 400,
+				"message": fmt.Sprintf("request (%d tokens) exceeds the available context size (%d tokens), try increasing it", n, e.o.Context),
+				"type":    "exceed_context_size_error", "n_prompt_tokens": n, "n_ctx": e.o.Context}})
+			return
+		}
 	}
 	if e.Hang.Load() {
 		<-r.Context().Done()

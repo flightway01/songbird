@@ -121,3 +121,29 @@ backends:
 		t.Errorf("run unjoined: %d %q", code, errs)
 	}
 }
+
+func TestPoolCommandHelp(t *testing.T) {
+	for _, args := range [][]string{
+		{"machines", "--help"}, {"machines", "-h"}, {"machines", "help"},
+		{"machines", "invite", "--help"}, {"machines", "list", "-h"}, {"machines", "approve", "--help"}, {"machines", "revoke", "--help"},
+		{"models", "--help"}, {"models", "add", "--help"}, {"models", "list", "-h"},
+		{"agent", "--help"}, {"agent", "join", "--help"}, {"agent", "run", "--help"},
+	} {
+		code, out, errs := prun(t, args...)
+		if code != 0 || !strings.Contains(out, "usage:") || strings.Contains(out+errs, "unknown subcommand") {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out, errs)
+		}
+	}
+	if code, _, _ := prun(t, "machines", "frobnicate"); code == 0 {
+		t.Error("an unknown subcommand exits 0")
+	}
+}
+
+func TestAgentRunRefusesContextEngineArgs(t *testing.T) {
+	for _, a := range []string{"-c", "--ctx-size=4096", "--parallel", "-np"} {
+		code, _, errs := prun(t, "agent", "run", "--data-dir", t.TempDir(), "--engine", "/bin/true", "--engine-arg="+a)
+		if code != ExitUsage || !strings.Contains(errs, "pool.models[].context") {
+			t.Errorf("%s: exit %d, %q", a, code, errs)
+		}
+	}
+}

@@ -180,4 +180,5 @@ pool:
   tunnel_keepalive: 5s
   safety_factor: 1.3           # memory needed = model file size x this
   max_replicas: 3
-  models: []                   # e.g. [{name: coder-7b, min_replicas: 1, max_replicas: 3}]
+  models: []                   # e.g. [{name: coder-7b, min_replicas: 1, max_replicas: 3, context: 8192}]
+                               # context: tokens per request (default 8192); the agent sizes the engine for it at every slot

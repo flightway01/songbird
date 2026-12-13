@@ -28,9 +28,20 @@ type Process interface {
 	Stop()
 }
 
+// EngineSpec is what one engine is started with.
+type EngineSpec struct {
+	Model string // name requests use
+	Path  string // model file
+	Port  int    // loopback port
+	Slots int    // requests at once
+	// Context is the tokens of context each request gets; the engine's
+	// total is Context x Slots.
+	Context int
+}
+
 // Launcher starts an engine serving one model file on 127.0.0.1:port.
 type Launcher interface {
-	Launch(model, path string, port, slots int) (Process, error)
+	Launch(spec EngineSpec) (Process, error)
 }
 
 // ExecLauncher runs the engine's server program (llama.cpp's llama-server,
@@ -43,6 +54,9 @@ type ExecLauncher struct {
 	LogCap  int64 // bytes per log file; default 4 MB
 	Env     []string
 	Timeout time.Duration
+	// Guard, when set, starts a guard beside each engine that stops it if
+	// the agent dies (see RunGuard).
+	Guard GuardCommand
 }
 
 type execProc struct {
@@ -50,6 +64,9 @@ type execProc struct {
 	done chan struct{}
 	log  *cappedFile
 }
+
+// signal sends sig to the engine's whole process group.
+func (p *execProc) signal(sig syscall.Signal) { syscall.Kill(-p.cmd.Process.Pid, sig) }
 
 func (p *execProc) Done() <-chan struct{} { return p.done }
 
@@ -59,19 +76,24 @@ func (p *execProc) Stop() {
 		return
 	default:
 	}
-	p.cmd.Process.Signal(syscall.SIGTERM)
+	p.signal(syscall.SIGTERM)
 	select {
 	case <-p.done:
 	case <-time.After(10 * time.Second):
-		p.cmd.Process.Kill()
+		p.signal(syscall.SIGKILL)
 		<-p.done
 	}
 }
 
 // Launch implements Launcher.
-func (l ExecLauncher) Launch(model, path string, port, slots int) (Process, error) {
-	args := append([]string{"-m", path, "--host", "127.0.0.1", "--port", fmt.Sprint(port), "--alias", model,
-		"--parallel", fmt.Sprint(slots)}, l.Args...)
+func (l ExecLauncher) Launch(spec EngineSpec) (Process, error) {
+	model := spec.Model
+	args := []string{"-m", spec.Path, "--host", "127.0.0.1", "--port", fmt.Sprint(spec.Port), "--alias", model,
+		"--parallel", fmt.Sprint(spec.Slots)}
+	if spec.Context > 0 {
+		args = append(args, "--ctx-size", fmt.Sprint(spec.Context*spec.Slots))
+	}
+	args = append(args, l.Args...)
 	cmd := exec.Command(l.Path, args...)
 	cmd.Env = append(os.Environ(), l.Env...)
 	capBytes := l.LogCap
@@ -83,6 +105,7 @@ func (l ExecLauncher) Launch(model, path string, port, slots int) (Process, erro
 		return nil, err
 	}
 	cmd.Stdout, cmd.Stderr = lf, lf
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // its own group, stopped as one
 	if err := cmd.Start(); err != nil {
 		lf.Close()
 		return nil, err
@@ -90,8 +113,22 @@ func (l ExecLauncher) Launch(model, path string, port, slots int) (Process, erro
 	p := &execProc{cmd: cmd, done: make(chan struct{}), log: lf}
 	pidFile := l.pidFile(model)
 	os.WriteFile(pidFile, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600)
+	var g *guard
+	if l.Guard != nil {
+		var err error
+		if g, err = startGuard(l.Guard, cmd.Process.Pid, filepath.Join(l.LogDir, "engine-"+model+".guard.log")); err != nil {
+			p.signal(syscall.SIGKILL)
+			cmd.Wait()
+			os.Remove(pidFile)
+			lf.Close()
+			return nil, fmt.Errorf("starting the engine's guard: %w", err)
+		}
+	}
 	go func() {
 		cmd.Wait()
+		if g != nil {
+			g.release()
+		}
 		os.Remove(pidFile)
 		lf.Close()
 		close(p.done)
@@ -120,7 +157,7 @@ func (l ExecLauncher) Reap() int {
 		if err != nil || !strings.Contains(string(out), l.Path) {
 			continue
 		}
-		if syscall.Kill(pid, syscall.SIGTERM) == nil {
+		if syscall.Kill(-pid, syscall.SIGTERM) == nil || syscall.Kill(pid, syscall.SIGTERM) == nil {
 			n++
 		}
 	}
@@ -189,6 +226,7 @@ func (c *cappedFile) Close() error {
 type engine struct {
 	name, sha string
 	size      int64
+	context   int // tokens per request
 
 	mu    sync.Mutex
 	state string
@@ -202,7 +240,7 @@ type engine struct {
 func (e *engine) status() wire.ModelStatus {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return wire.ModelStatus{Name: e.name, SHA256: e.sha, State: e.state, Error: e.err}
+	return wire.ModelStatus{Name: e.name, SHA256: e.sha, State: e.state, Error: e.err, Context: e.context}
 }
 
 func (e *engine) set(state, errText string, port int) {
@@ -242,7 +280,7 @@ func (e *engine) supervise(ctx context.Context, a *Agent) {
 		}
 		e.set(wire.StateLoading, "", 0)
 		a.kickHeartbeat()
-		proc, err := a.launcher.Launch(e.name, path, port, a.o.Slots)
+		proc, err := a.launcher.Launch(EngineSpec{Model: e.name, Path: path, Port: port, Slots: a.o.Slots, Context: e.context})
 		if err == nil {
 			healthy := e.run(ctx, a, proc, port)
 			proc.Stop()
@@ -353,7 +391,7 @@ func FreePort(lo, hi int) (int, error) {
 // InProcessLauncher runs an http.Handler per model in this process, for
 // tests: New builds the handler for a model.
 type InProcessLauncher struct {
-	New func(model string) http.Handler
+	New func(spec EngineSpec) http.Handler
 	Log *slog.Logger
 }
 
@@ -369,15 +407,15 @@ func (p *inProc) Stop() {
 }
 
 // Launch implements Launcher.
-func (l InProcessLauncher) Launch(model, path string, port, _ int) (Process, error) {
-	if _, err := os.Stat(path); err != nil {
+func (l InProcessLauncher) Launch(spec EngineSpec) (Process, error) {
+	if _, err := os.Stat(spec.Path); err != nil {
 		return nil, err
 	}
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", spec.Port))
 	if err != nil {
 		return nil, err
 	}
-	p := &inProc{srv: &http.Server{Handler: l.New(model)}, done: make(chan struct{})}
+	p := &inProc{srv: &http.Server{Handler: l.New(spec)}, done: make(chan struct{})}
 	go func() {
 		p.srv.Serve(ln)
 		close(p.done)

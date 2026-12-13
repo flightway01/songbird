@@ -360,7 +360,7 @@ func TestReapStopsEnginesLeftByADeadAgent(t *testing.T) {
 	model := filepath.Join(dir, "m.gguf")
 	os.WriteFile(model, []byte("x"), 0o600)
 	l := ExecLauncher{Path: script, LogDir: filepath.Join(dir, "logs")}
-	p, err := l.Launch("m1", model, 18399, 1)
+	p, err := l.Launch(EngineSpec{Model: "m1", Path: model, Port: 18399, Slots: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,5 +376,25 @@ func TestReapStopsEnginesLeftByADeadAgent(t *testing.T) {
 	}
 	if n := l.Reap(); n != 0 {
 		t.Errorf("second reap stopped %d", n)
+	}
+}
+
+// The engine is started with the model's context at every slot.
+func TestEngineGetsContextTimesSlots(t *testing.T) {
+	dir := t.TempDir()
+	argsOut := filepath.Join(dir, "args")
+	script := filepath.Join(dir, "fake-engine")
+	os.WriteFile(script, []byte("#!/bin/sh\necho \"$@\" > "+argsOut+"\n"), 0o700)
+	model := filepath.Join(dir, "m.gguf")
+	os.WriteFile(model, []byte("x"), 0o600)
+	l := ExecLauncher{Path: script, LogDir: filepath.Join(dir, "logs"), Args: []string{"--flash-attn"}}
+	p, err := l.Launch(EngineSpec{Model: "m1", Path: model, Port: 18398, Slots: 4, Context: 6000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-p.Done()
+	data, _ := os.ReadFile(argsOut)
+	if got := string(data); !strings.Contains(got, "--parallel 4 --ctx-size 24000 --flash-attn") {
+		t.Fatalf("engine args: %q", got)
 	}
 }

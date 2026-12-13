@@ -74,11 +74,13 @@ type Coordinator struct {
 	mu       sync.Mutex
 	machines map[string]*machine
 	models   map[string]store.Model // by name
+	shapes   map[string]modelShape  // by file hash; zero when the header could not be read
 	conns    map[net.Conn]string    // open non-tunnel connections by machine
 	wake     chan struct{}          // closed and replaced on any change
 	waiting  map[string]map[*int]time.Time
 	longWait map[string]time.Time // last time a request for a model waited past scale_up_wait
 	lastBusy map[string]time.Time // start of each model's current quiet period
+	shortLog map[string]time.Time // last "below min_replicas" warning per model
 	closed   bool
 
 	retries atomic.Int64
@@ -118,7 +120,7 @@ func Start(ctx context.Context, o Options) (*Coordinator, error) {
 	c := &Coordinator{
 		cfg: o.Config, st: o.Store, ca: ca, log: o.Logger, now: o.Now,
 		machines: map[string]*machine{}, models: map[string]store.Model{}, conns: map[net.Conn]string{},
-		wake: make(chan struct{}), waiting: map[string]map[*int]time.Time{}, longWait: map[string]time.Time{}, lastBusy: map[string]time.Time{},
+		wake: make(chan struct{}), waiting: map[string]map[*int]time.Time{}, shapes: map[string]modelShape{}, longWait: map[string]time.Time{}, lastBusy: map[string]time.Time{}, shortLog: map[string]time.Time{},
 	}
 	if c.log == nil {
 		c.log = slog.New(slog.DiscardHandler)
@@ -319,7 +321,31 @@ func (c *Coordinator) sync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Read the header of each model file not seen before (outside the lock:
+	// it is file input).
 	c.mu.Lock()
+	var unseen []store.Model
+	for _, md := range models {
+		if _, ok := c.shapes[md.SHA256]; !ok && wire.ValidSHA256(md.SHA256) {
+			unseen = append(unseen, md)
+		}
+	}
+	c.mu.Unlock()
+	fresh := map[string]modelShape{}
+	for _, md := range unseen {
+		sh, err := readShape(md.Path)
+		if err != nil {
+			c.log.Warn("pool: cannot read the model's shape; placement counts its file size only, not its context memory",
+				"model", md.Name, "error", err)
+		} else {
+			c.log.Info("pool: model shape", "model", md.Name, "kv_bytes_per_token", sh.KVBytesPerToken, "trained_context", sh.TrainedContext)
+		}
+		fresh[md.SHA256] = sh
+	}
+	c.mu.Lock()
+	for k, v := range fresh {
+		c.shapes[k] = v
+	}
 	defer c.mu.Unlock()
 	for _, r := range recs {
 		m := c.machines[r.ID]
@@ -400,6 +426,9 @@ type MachineView struct {
 	Idle      int
 	Desired   []string
 	Ready     []string
+	// Context is the tokens of context per request each ready model is
+	// served with, as the machine reports it.
+	Context map[string]int
 }
 
 // Machines returns a snapshot of every machine.
@@ -417,6 +446,10 @@ func (c *Coordinator) Machines() []MachineView {
 		for _, ms := range m.status.Models {
 			if ms.State == wire.StateReady {
 				v.Ready = append(v.Ready, ms.Name)
+				if v.Context == nil {
+					v.Context = map[string]int{}
+				}
+				v.Context[ms.Name] = ms.Context
 			}
 		}
 		out = append(out, v)

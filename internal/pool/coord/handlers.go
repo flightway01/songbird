@@ -192,7 +192,7 @@ func (c *Coordinator) heartbeat(w http.ResponseWriter, r *http.Request) {
 	if m.rec.Status == store.MachineApproved {
 		for name := range m.desired {
 			md := c.models[name]
-			desired.Models = append(desired.Models, wire.DesiredModel{Name: md.Name, SHA256: md.SHA256, Size: md.Size})
+			desired.Models = append(desired.Models, wire.DesiredModel{Name: md.Name, SHA256: md.SHA256, Size: md.Size, Context: c.contextFor(md)})
 		}
 	}
 	touch := now.Sub(m.lastPut) > 15*time.Second

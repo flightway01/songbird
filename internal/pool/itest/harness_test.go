@@ -116,6 +116,15 @@ type node struct {
 	presence atomic.Value // agent.Presence
 	mu       sync.Mutex
 	engines  map[string]*standin.Engine
+	ports    map[string]int // last port each model's engine was started on
+	err      error          // what Run returned
+}
+
+// enginePort is the port model's engine was last started on.
+func (n *node) enginePort(model string) int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.ports[model]
 }
 
 func (n *node) engine(model string) *standin.Engine {
@@ -233,17 +242,19 @@ func (c *cluster) join(name string, o agentOpts) *node {
 
 func (c *cluster) start(name, dir string, o agentOpts) *node {
 	c.t.Helper()
-	n := &node{name: name, done: make(chan struct{}), engines: map[string]*standin.Engine{}}
+	n := &node{name: name, done: make(chan struct{}), engines: map[string]*standin.Engine{}, ports: map[string]int{}}
 	n.presence.Store(agent.Presence{IdleSeconds: 1e6})
 	if o.interval == 0 {
 		o.interval = 10 * time.Millisecond
 	}
 	opts := agent.Options{
 		DataDir: dir,
-		Launcher: agent.InProcessLauncher{New: func(model string) http.Handler {
-			e := standin.New(standin.Options{Alias: model, Tokens: o.tokens, Interval: o.interval, Tag: "-" + name})
+		Launcher: agent.InProcessLauncher{New: func(spec agent.EngineSpec) http.Handler {
+			model := spec.Model
+			e := standin.New(standin.Options{Alias: model, Tokens: o.tokens, Interval: o.interval, Tag: "-" + name, Context: spec.Context})
 			n.mu.Lock()
 			n.engines[model] = e
+			n.ports[model] = spec.Port
 			n.mu.Unlock()
 			return e
 		}},
@@ -269,7 +280,10 @@ func (c *cluster) start(name, dir string, o agentOpts) *node {
 	n.cancel = cancel
 	go func() {
 		defer close(n.done)
-		a.Run(ctx)
+		err := a.Run(ctx)
+		n.mu.Lock()
+		n.err = err
+		n.mu.Unlock()
 	}()
 	c.agents[name] = n
 	return n

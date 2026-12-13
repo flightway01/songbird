@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -28,6 +29,34 @@ const machinesUsage = `usage:
   songbird machines approve ID [--config FILE]
   songbird machines revoke ID [--config FILE]`
 
+// isHelp reports whether a is a request for help.
+func isHelp(a string) bool {
+	switch a {
+	case "-h", "-help", "--help", "help":
+		return true
+	}
+	return false
+}
+
+// subHelp prints usage and the subcommand's flags to stdout when args ask
+// for help, so `songbird machines invite --help` exits 0 like `--help` on
+// the group does.
+func subHelp(fs *flag.FlagSet, usage string, args []string, stdout io.Writer) bool {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "-h" || a == "-help" || a == "--help" {
+			fmt.Fprintln(stdout, usage)
+			fmt.Fprintf(stdout, "\nflags for %s:\n", fs.Name())
+			fs.SetOutput(stdout)
+			fs.PrintDefaults()
+			return true
+		}
+	}
+	return false
+}
+
 // openPool loads the config and opens its store for a pool admin command.
 func openPool(ctx context.Context, name, cfgPath string, stderr io.Writer) (*config.Config, *store.SQLite, bool) {
 	cfg, ok := loadConfig(name, cfgPath, stderr)
@@ -48,6 +77,10 @@ func runMachines(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		fmt.Fprintln(stderr, machinesUsage)
 		return ExitUsage
 	}
+	if isHelp(args[0]) {
+		fmt.Fprintln(stdout, machinesUsage)
+		return ExitOK
+	}
 	sub := args[0]
 	fs := newFlagSet("machines "+sub, stderr)
 	cfgPath := fs.String("config", "", "config file")
@@ -67,6 +100,9 @@ func runMachines(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	default:
 		fmt.Fprintf(stderr, "songbird machines: unknown subcommand %q\n%s\n", sub, machinesUsage)
 		return ExitUsage
+	}
+	if subHelp(fs, machinesUsage, args[1:], stdout) {
+		return ExitOK
 	}
 	pos, err := parseFlags(fs, args[1:])
 	if err != nil {
@@ -194,6 +230,10 @@ const modelsUsage = `usage:
 
 // runModels is `songbird models add|list`.
 func runModels(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && isHelp(args[0]) {
+		fmt.Fprintln(stdout, modelsUsage)
+		return ExitOK
+	}
 	if len(args) == 0 || (args[0] != "add" && args[0] != "list") {
 		fmt.Fprintln(stderr, modelsUsage)
 		return ExitUsage
@@ -202,6 +242,9 @@ func runModels(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	fs := newFlagSet("models "+sub, stderr)
 	cfgPath := fs.String("config", "", "config file")
 	name := fs.String("name", "", "model name used in routing (add)")
+	if subHelp(fs, modelsUsage, args[1:], stdout) {
+		return ExitOK
+	}
 	pos, err := parseFlags(fs, args[1:])
 	if err != nil {
 		return flagExit(err)
@@ -243,7 +286,13 @@ const agentUsage = `usage:
   songbird agent join --coordinator HOST:PORT --token TOKEN --pin sha256:HEX [--data-dir DIR] [--name NAME] [--class server|laptop]
   songbird agent run [--data-dir DIR] [--engine PATH] [--engine-arg ARG]... [--seed-dir DIR]...
                      [--cache-budget BYTES] [--memory-budget BYTES] [--slots N] [--idle-after 5m] [--drain-limit 60s]
-                     [--engine-ports LO-HI] [--log-level info]`
+                     [--engine-ports LO-HI] [--unreachable-grace 2m] [--log-level info]
+
+  agent run exits non-zero when the coordinator refuses this machine's certificate
+  (revoked, or expired); it stops its engines first. Re-enrol with a new invite.`
+
+// guardMode is the hidden `songbird agent` mode for the engine guard.
+const guardMode = "__engine-guard"
 
 type listFlag []string
 
@@ -252,6 +301,18 @@ func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
 
 // runAgent is `songbird agent join|run`.
 func runAgent(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && isHelp(args[0]) {
+		fmt.Fprintln(stdout, agentUsage)
+		return ExitOK
+	}
+	if len(args) == 2 && args[0] == guardMode {
+		// Hidden: the engine guard the agent starts beside each engine.
+		pgid, err := strconv.Atoi(args[1])
+		if err != nil {
+			return ExitUsage
+		}
+		return agent.RunGuard(os.Stdin, pgid, 10*time.Second, stderr)
+	}
 	if len(args) == 0 || (args[0] != "join" && args[0] != "run") {
 		fmt.Fprintln(stderr, agentUsage)
 		return ExitUsage
@@ -272,8 +333,12 @@ func runAgent(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	idleAfter := fs.Duration("idle-after", 5*time.Minute, "laptop: serve after the person has been away this long")
 	drainLimit := fs.Duration("drain-limit", 60*time.Second, "laptop: how long in-flight requests may finish when the person returns")
 	ports := fs.String("engine-ports", "", "loopback port range for engines, LO-HI (default any free port)")
+	grace := fs.Duration("unreachable-grace", 2*time.Minute, "keep models loaded this long while the coordinator cannot be reached")
 	presence := fs.String("presence-file", "", "TEST ONLY: read presence from this file (active, idle or battery) instead of the system")
 	level := fs.String("log-level", "info", "debug, info, warn or error")
+	if subHelp(fs, agentUsage, args[1:], stdout) {
+		return ExitOK
+	}
 	pos, err := parseFlags(fs, args[1:])
 	if err != nil {
 		return flagExit(err)
@@ -281,6 +346,13 @@ func runAgent(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if len(pos) != 0 {
 		fmt.Fprintln(stderr, agentUsage)
 		return ExitUsage
+	}
+	for _, a := range engineArgs {
+		switch strings.SplitN(a, "=", 2)[0] {
+		case "-c", "--ctx-size", "-np", "--parallel":
+			fmt.Fprintf(stderr, "songbird agent run: --engine-arg %s: the agent sets the engine's context and parallel requests itself, from pool.models[].context on the coordinator and --slots here\n", a)
+			return ExitUsage
+		}
 	}
 	if *engine == "" {
 		p, err := exec.LookPath("llama-server")
@@ -302,9 +374,15 @@ func runAgent(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		pr = [2]int{a, b}
 	}
 	logger := gateway.NewLogger(stderr, *level, "text")
+	self, err := os.Executable()
+	if err != nil {
+		fmt.Fprintf(stderr, "songbird agent run: cannot find this program to start the engine guard: %v\n", err)
+		return ExitError
+	}
+	guard := func(pgid int) *exec.Cmd { return exec.Command(self, "agent", guardMode, strconv.Itoa(pgid)) }
 	o := agent.Options{
 		DataDir:      *dataDir,
-		Launcher:     agent.ExecLauncher{Path: *engine, Args: engineArgs, LogDir: *dataDir + "/logs"},
+		Launcher:     agent.ExecLauncher{Path: *engine, Args: engineArgs, LogDir: *dataDir + "/logs", Guard: guard},
 		Logger:       logger,
 		Seeds:        seeds,
 		CacheBudget:  *cacheBudget,
@@ -313,6 +391,8 @@ func runAgent(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		IdleAfter:    *idleAfter,
 		DrainLimit:   *drainLimit,
 		EnginePorts:  pr,
+
+		UnreachableGrace: *grace,
 	}
 	if *presence != "" {
 		logger.Warn("presence is read from a file: test and demonstration use only", "file", *presence)
@@ -324,7 +404,9 @@ func runAgent(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		return ExitError
 	}
 	if err := a.Run(ctx); err != nil {
-		logger.Error("agent stopped", "error", err)
+		if !errors.Is(err, agent.ErrRefused) { // that one was already explained
+			logger.Error("agent stopped", "error", err)
+		}
 		return ExitError
 	}
 	return ExitOK
@@ -336,6 +418,9 @@ func agentJoin(ctx context.Context, fs *flag.FlagSet, dataDir *string, args []st
 	pin := fs.String("pin", "", "pin of the coordinator's authority, sha256:<hex>")
 	name := fs.String("name", "", "name for this machine")
 	class := fs.String("class", wire.ClassServer, "server (always serves) or laptop (serves only while its person is away)")
+	if subHelp(fs, agentUsage, args, stdout) {
+		return ExitOK
+	}
 	pos, err := parseFlags(fs, args)
 	if err != nil {
 		return flagExit(err)
