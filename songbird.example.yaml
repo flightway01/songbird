@@ -183,6 +183,56 @@ routing:
   # Empty means rules only.
   table_file: ""
 
+  # A conversation stays on the model that answered its first routed request:
+  # switching models mid-conversation throws away the prompt cache, and
+  # reasoning blocks do not carry across models. A conversation is known by
+  # a hash of the key, a session hint (the first of these headers, else the
+  # body's metadata.user_id, prompt_cache_key or user, else the first user
+  # message), the system prompt and the tool names. In memory only, in this
+  # process: several gateways behind a balancer each keep their own. Later
+  # requests follow the stored target while the matched rule still lists it
+  # and its backend is not resting. Direct "<backend>/<model>" requests and
+  # token counts have no affinity. The record's affinity is new, kept or
+  # moved; see docs/routing.md.
+  affinity:
+    enabled: true
+    ttl: 30m                    # forgotten after this long idle
+    max_conversations: 100000   # least recently used dropped past this
+    session_headers: [x-claude-code-session-id, x-session-id]
+
+# Repos the gateway recognises when a request carries no x-songbird-repo
+# header. It reads the system prompt and the first user message (at most
+# 64 KiB of each): a repo matches when one of its paths appears as whole
+# consecutive folder names of an absolute path there ("payments-api" matches
+# /home/dev/payments-api/src but not /home/dev/payments-api-old), or one of
+# its remotes appears. Exactly one match is the answer; several is none. A
+# repo-locked key's own repo always wins; then the header; then this; then
+# the key's default repo. Nothing read is logged or recorded, only the name.
+repos:
+  - name: payments-api            # the name rules, the table and keys use
+    paths: [payments-api]         # folder names or suffixes; default: the name
+    remotes: [github.com/example/payments-api]   # optional; ssh form matches too
+
+# Task kind, when a request carries no x-songbird-task header: the first rule
+# whose every condition holds gives the task. Conditions: model (a pattern on
+# the model asked for), tools_any, tools_all, tools_none (exact tool names),
+# has_tools, system_contains (any of these substrings), user_agent (a
+# pattern). Anything no rule covers stays unknown on purpose: an unknown task
+# gets the (repo, "*") row of the routing table, which demands a model that
+# passed every kind. The gateway does not guess a task from prose.
+classify:
+  rules:
+    # A starting rule: a request that offers tools, none of which can change
+    # files or run commands, is reading, not building.
+    - name: read-only-tools
+      task: research
+      match:
+        has_tools: true
+        tools_none: [Edit, MultiEdit, Write, NotebookEdit, Bash, apply_patch, shell,
+                     str_replace_editor, str_replace_based_edit_tool, edit_file,
+                     write_file, create_file, delete_file, run_terminal_cmd,
+                     execute_command]
+
 # The compute pool (off by default). When enabled, `songbird serve` also runs
 # the coordinator: machines running `songbird agent` dial out to pool.listen
 # over mutual TLS. Add a backend with kind: pool (no base_url) to route to it.

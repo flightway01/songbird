@@ -538,3 +538,40 @@ func TestPrices(t *testing.T) {
     prices: {m1: {input_per_mtok: -1}, m9: {output_per_mtok: 1}}`, 1)
 	wantAll(t, errorsOf(t, bad), `backends[0].prices["m1"]: prices must not be negative`, `backends[0].prices["m9"]: backend "local" does not list model "m9"`)
 }
+
+func TestReposClassifyAffinity(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(writeFile(t, minimal+`
+repos:
+  - {name: payments}
+  - {name: web, paths: [work/web], remotes: [github.com/acme/web]}
+classify:
+  rules:
+    - {name: ro, task: research, match: {has_tools: true, tools_none: [Edit, Write]}}
+`), noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := cfg.Routing.Affinity
+	if !a.Enabled || a.TTL.D() != 30*time.Minute || a.MaxConversations != 100000 || len(a.SessionHeaders) != 2 {
+		t.Errorf("affinity defaults: %+v", a)
+	}
+	if cfg.Repos[0].Paths[0] != "payments" || *cfg.Classify.Rules[0].Match.HasTools != true {
+		t.Errorf("repos %+v classify %+v", cfg.Repos, cfg.Classify)
+	}
+	wantAll(t, errorsOf(t, minimal+`
+repos:
+  - {name: a, paths: [/abs, "x//y"], remotes: [gh]}
+  - {name: a}
+  - {name: "bad name"}
+classify:
+  rules:
+    - {name: r, task: fix, match: {}}
+    - {name: r, task: build, match: {model: "a b", system_contains: [""]}}
+`),
+		"repos[0].paths[0]", "repos[0].paths[1]", "repos[0].remotes[0]", `repos[1].name: duplicate repo name "a"`, "repos[2].name",
+		"classify.rules[0].task", "classify.rules[0].match: at least one condition", `classify.rules[1].name: duplicate rule name "r"`,
+		"classify.rules[1].match.model", "classify.rules[1].match.system_contains")
+	wantAll(t, errorsOf(t, minimal+`  affinity: {ttl: 0s, max_conversations: 0, session_headers: ["bad header"]}
+`), "routing.affinity.ttl", "routing.affinity.max_conversations", "routing.affinity.session_headers[0]")
+}

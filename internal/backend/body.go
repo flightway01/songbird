@@ -21,6 +21,28 @@ type Body struct {
 	Model string
 	// Stream is true when the top-level "stream" value is the literal true.
 	Stream bool
+	// hints holds the byte ranges of the top-level values that routing
+	// hints read (see Field); [0,0) when absent.
+	hints [len(HintFields)][2]int
+}
+
+// HintFields are the top-level fields whose raw values Field returns.
+var HintFields = [...]string{"system", "messages", "tools", "metadata", "prompt_cache_key", "user"}
+
+// Field returns the raw JSON value of a top-level field named in
+// HintFields, or nil when it is absent. The bytes are the body's own and
+// must not be modified.
+func (b *Body) Field(name string) []byte {
+	for i, f := range HintFields {
+		if f == name {
+			r := b.hints[i]
+			if r[1] > r[0] {
+				return b.raw[r[0]:r[1]]
+			}
+			return nil
+		}
+	}
+	return nil
 }
 
 // ParseBody checks the body is one JSON object and finds its top-level
@@ -69,6 +91,12 @@ func ParseBody(raw []byte) (*Body, error) {
 			}
 			seenStream = true
 			body.Stream = string(raw[vStart:vEnd]) == "true"
+		default:
+			for i, f := range HintFields {
+				if key == f {
+					body.hints[i] = [2]int{vStart, vEnd}
+				}
+			}
 		}
 		s.space()
 		if s.eat(',') {

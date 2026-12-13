@@ -68,9 +68,12 @@ All server-side parts ship in one Go binary, `songbird`, with a subcommand per r
 3. **Read the request.** Which protocol, which model name was asked for, streaming or not, and two optional
    hints: `x-songbird-repo` and `x-songbird-task` (`build`, `verify` or `research`). A key can carry a default repo.
    Both hints are claims by the client and are untrusted, except that a key created with `--repo-locked` may
-   not name any repo but its own (another is refused with 403).
+   not name any repo but its own (another is refused with 403). Without the headers, the gateway works out the
+   repo from paths and remotes in the system prompt and first message (`repos:`) and the task kind from
+   `classify.rules`; see [routing.md](routing.md).
 4. **Decide.** The router returns a decision: an ordered list of targets (backend + model), the rule that
-   matched, and a reason in plain words.
+   matched, and a reason in plain words. A conversation stays on the target its first routed request went to
+   while the rule still allows it ([routing.md](routing.md), "Conversation").
 5. **Relay.** Same protocol on both sides: pass the request through, changing only the model name. Different
    protocols: translate request, response and stream.
 6. **Record.** One structured line per request. No content.
@@ -99,7 +102,8 @@ The model name a client sends selects behaviour:
 ### Response headers
 
 `x-songbird-request-id`, `x-songbird-backend`, `x-songbird-model`, `x-songbird-rule`, `x-songbird-reason`.
-They are set before the first byte of the body, streamed or not.
+They are set before the first byte of the body, streamed or not. `x-songbird-affinity` (`new`, `kept` or
+`moved`) is set when conversation affinity applied.
 
 Also, when they apply: `x-songbird-adjusted` lists, comma-separated, the fields dropped to translate the
 request (and, for an answer that is not streamed, the answer); `x-songbird-estimate: true` marks a token
@@ -180,6 +184,9 @@ The client's key is never sent to a backend. A backend's credential is never sen
 headers are dropped and only a short allow-list of headers is forwarded.
 
 ### Routing in Phase 1
+
+[routing.md](routing.md) follows one request through every routing step in order, with each record field
+and its vocabulary.
 
 Evals do not exist yet, so Phase 1 routes by written policy:
 
@@ -274,7 +281,9 @@ All are configurable. A client that disconnects cancels the backend request.
 ### The route record
 
 One JSON line per request: time, request id, key id, team, protocol, endpoint, streaming, model asked for,
-repo, task, rule, the kind of routing-table row that chose the target (`table_row`), backend, backend kind,
+repo and where it came from (`repo_source`), task, where it came from and the classify rule (`task_source`,
+`classify_rule`), conversation affinity and the random conversation id (`affinity`, `conversation`), rule,
+the kind of routing-table row that chose the target (`table_row`), backend, backend kind,
 where it runs, model, reason, what it fell back from, relay mode
 (passthrough, translated or estimate), the names of adjusted fields, status, backend status, time to first
 byte, total time, tokens in and out and cache-read and cache-write tokens when the backend reports them,

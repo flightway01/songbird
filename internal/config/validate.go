@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 var (
@@ -55,6 +56,14 @@ func (c *Config) normalize() {
 		}
 	}
 	c.Pool.normalize()
+	for i := range c.Repos {
+		if len(c.Repos[i].Paths) == 0 && c.Repos[i].Name != "" {
+			c.Repos[i].Paths = []string{c.Repos[i].Name}
+		}
+	}
+	if c.Routing.Affinity.SessionHeaders == nil {
+		c.Routing.Affinity.SessionHeaders = DefaultSessionHeaders
+	}
 	for i := range c.Routing.Rules {
 		if c.Routing.Rules[i].Fallback == "" {
 			c.Routing.Rules[i].Fallback = FallbackNone
@@ -313,7 +322,96 @@ func (c *Config) Validate() Errors {
 			add(p+".fallback", "must be none or unavailable, got %q", r.Fallback)
 		}
 	}
+	a := c.Routing.Affinity
+	if a.TTL.D() <= 0 {
+		add("routing.affinity.ttl", "must be more than 0, got %s", a.TTL)
+	}
+	if a.MaxConversations < 1 || a.MaxConversations > 10_000_000 {
+		add("routing.affinity.max_conversations", "must be from 1 to 10000000, got %d", a.MaxConversations)
+	}
+	for i, h := range a.SessionHeaders {
+		if !headerNameRe.MatchString(h) {
+			add(fmt.Sprintf("routing.affinity.session_headers[%d]", i), "%q is not a header name", h)
+		}
+	}
+	c.validateRepos(add)
+	c.validateClassify(add)
 	return errs
+}
+
+var headerNameRe = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$")
+
+// MaxRepoPaths caps paths and remotes per repo, which bounds detection.
+const MaxRepoPaths = 32
+
+func (c *Config) validateRepos(add func(path, format string, args ...any)) {
+	seen := map[string]int{}
+	for i, r := range c.Repos {
+		p := fmt.Sprintf("repos[%d]", i)
+		switch {
+		case r.Name == "":
+			add(p+".name", "required")
+		case !ruleNameRe.MatchString(r.Name):
+			add(p+".name", "%q must be 1 to 64 letters, digits, dots, dashes or underscores", r.Name)
+		default:
+			if j, dup := seen[r.Name]; dup {
+				add(p+".name", "duplicate repo name %q (also repos[%d])", r.Name, j)
+			} else {
+				seen[r.Name] = i
+			}
+		}
+		if len(r.Paths) > MaxRepoPaths || len(r.Remotes) > MaxRepoPaths {
+			add(p, "at most %d paths and %d remotes", MaxRepoPaths, MaxRepoPaths)
+		}
+		for j, s := range r.Paths {
+			t := strings.Trim(s, "/")
+			if t == "" || strings.Contains(s, "//") || strings.ContainsAny(s, "\\*\n") || strings.HasPrefix(s, "/") {
+				add(fmt.Sprintf("%s.paths[%d]", p, j), "must be a folder name or a relative path suffix such as \"work/payments-api\", got %q", s)
+			}
+		}
+		for j, s := range r.Remotes {
+			if len(strings.TrimSpace(s)) < 4 {
+				add(fmt.Sprintf("%s.remotes[%d]", p, j), "must be a part of a remote URL of at least 4 characters, got %q", s)
+			}
+		}
+	}
+}
+
+func (c *Config) validateClassify(add func(path, format string, args ...any)) {
+	seen := map[string]int{}
+	for i, r := range c.Classify.Rules {
+		p := fmt.Sprintf("classify.rules[%d]", i)
+		switch {
+		case r.Name == "":
+			add(p+".name", "required")
+		case !ruleNameRe.MatchString(r.Name):
+			add(p+".name", "%q must be 1 to 64 letters, digits, dots, dashes or underscores", r.Name)
+		default:
+			if j, dup := seen[r.Name]; dup {
+				add(p+".name", "duplicate rule name %q (also classify.rules[%d])", r.Name, j)
+			} else {
+				seen[r.Name] = i
+			}
+		}
+		if !slices.Contains(Tasks, r.Task) {
+			add(p+".task", "must be build, verify or research, got %q", r.Task)
+		}
+		m := r.Match
+		if msg := modelPatternProblem(m.Model); msg != "" {
+			add(p+".match.model", "%s, got %q", msg, m.Model)
+		}
+		if len(m.UserAgent) > 256 || strings.ContainsFunc(m.UserAgent, func(r rune) bool { return !unicode.IsPrint(r) }) {
+			add(p+".match.user_agent", "must be at most 256 printable characters, got %q", m.UserAgent)
+		}
+		for _, s := range m.SystemContains {
+			if s == "" {
+				add(p+".match.system_contains", "an empty string matches everything; remove it")
+			}
+		}
+		if m.Model == "" && m.UserAgent == "" && m.HasTools == nil && len(m.ToolsAny)+len(m.ToolsAll)+len(m.ToolsNone)+len(m.SystemContains) == 0 {
+			add(p+".match", "at least one condition is required")
+		}
+	}
 }
 
 // IsLoopbackHost reports whether host (a name or IP, without port) is

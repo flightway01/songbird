@@ -14,6 +14,8 @@ import (
 	"github.com/flightway01/songbird/internal/backend"
 	"github.com/flightway01/songbird/internal/config"
 	"github.com/flightway01/songbird/internal/gateway/apierr"
+	"github.com/flightway01/songbird/internal/hints"
+	"github.com/flightway01/songbird/internal/keys"
 	"github.com/flightway01/songbird/internal/record"
 	"github.com/flightway01/songbird/internal/routing"
 	"github.com/flightway01/songbird/internal/translate"
@@ -30,6 +32,21 @@ const (
 	HeaderAdjusted = "x-songbird-adjusted"
 	// HeaderEstimate is "true" on a token count computed by the gateway.
 	HeaderEstimate = "x-songbird-estimate"
+	// HeaderAffinity is new, kept or moved: whether this request went to
+	// the target its conversation is on.
+	HeaderAffinity = "x-songbird-affinity"
+)
+
+// Where the repo and the task came from, as the route record says.
+const (
+	RepoKeyLock    = "key_lock"
+	RepoHeader     = "header"
+	RepoDetected   = "detected"
+	RepoKeyDefault = "key_default"
+	RepoAmbiguous  = "ambiguous"
+	SourceNone     = "none"
+	TaskHeader     = "header"
+	TaskRule       = "rule"
 )
 
 // Hint headers a client may send.
@@ -97,28 +114,126 @@ func (h *relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key, _ := KeyFrom(r.Context())
-	repo := r.Header.Get(HeaderRepo)
-	if key.RepoLocked && repo != "" && repo != key.DefaultRepo {
-		rec.Repo = record.Clip(key.DefaultRepo)
+	hdrRepo := r.Header.Get(HeaderRepo)
+	if key.RepoLocked && hdrRepo != "" && hdrRepo != key.DefaultRepo {
+		rec.Repo, rec.RepoSource = record.Clip(key.DefaultRepo), RepoKeyLock
 		h.fail(w, r, errRepoLocked, apierr.Permission, "this key is locked to its own repo; x-songbird-repo names another")
 		return
 	}
-	if repo == "" {
-		repo = key.DefaultRepo
+	// The facts are read from the body at most once, and only when
+	// something needs them.
+	var facts *hints.Facts
+	getFacts := func() *hints.Facts {
+		if facts == nil {
+			f := hints.Extract(body)
+			facts = &f
+		}
+		return facts
 	}
-	repo = record.Clip(repo)
-	rec.Repo, rec.Task = repo, task
+	repo, repoSource := h.repoFor(key, hdrRepo, getFacts)
+	rec.Repo, rec.RepoSource = record.Clip(repo), repoSource
+	taskSource := SourceNone
+	if task != "" {
+		taskSource = TaskHeader
+	} else if rules := h.s.cfg.Classify.Rules; len(rules) > 0 {
+		if t, name := hints.Classify(rules, getFacts(), body.Model, r.UserAgent()); t != "" {
+			task, taskSource, rec.ClassifyRule = t, TaskRule, name
+		}
+	}
+	rec.Task, rec.TaskSource = task, taskSource
 
 	dec, err := h.s.router.Decide(routing.Request{
 		Protocol: h.protocol.String(), Model: body.Model, KeyID: key.ID, Team: key.Team,
-		Repo: repo, Task: task, Streaming: rec.Streaming,
+		Repo: rec.Repo, Task: task, Streaming: rec.Streaming,
 	})
 	if err != nil {
 		h.fail(w, r, errNoRoute, apierr.NotFound, fmt.Sprintf("no route for model %q", record.Clip(body.Model)))
 		return
 	}
+	var conv *conversationState
+	if h.s.convs != nil && dec.Rule != routing.RuleDirect && h.endpoint != backend.CountTokens {
+		conv = h.follow(&dec, key.ID, r.Header, getFacts())
+		rec.Affinity, rec.Conversation = conv.outcome, conv.id
+	}
 	rec.Rule, rec.Reason, rec.TableRow = dec.Rule, dec.Reason, dec.TableRow
-	h.attempt(w, r, dec, body)
+	h.attempt(w, r, dec, body, conv)
+}
+
+// repoFor works out the repo: a repo-locked key's own repo always; then
+// the header; then detection over the request text; then the key's
+// default. The second result says which, in the record's words.
+func (h *relay) repoFor(key keys.Key, hdr string, facts func() *hints.Facts) (string, string) {
+	switch {
+	case key.RepoLocked:
+		return key.DefaultRepo, RepoKeyLock
+	case hdr != "":
+		return hdr, RepoHeader
+	}
+	ambiguous := false
+	if !h.s.repos.Empty() {
+		f := facts()
+		var name string
+		if name, ambiguous = h.s.repos.Detect(f.System, f.FirstUser); name != "" {
+			return name, RepoDetected
+		}
+	}
+	switch {
+	case ambiguous:
+		return key.DefaultRepo, RepoAmbiguous
+	case key.DefaultRepo != "":
+		return key.DefaultRepo, RepoKeyDefault
+	}
+	return "", SourceNone
+}
+
+// conversationState is what the relay knows about the request's
+// conversation while it tries targets.
+type conversationState struct {
+	key     [32]byte
+	id      string
+	kept    string // the target the conversation was on and stays on, if any
+	outcome string // routing.AffinityNew, Kept or Moved
+}
+
+// follow keeps a conversation on the target it started on, when the
+// matched rule still lists that target and its backend is not resting;
+// otherwise the decision stands and the conversation moves to whatever
+// answers.
+func (h *relay) follow(dec *routing.Decision, keyID string, hdr http.Header, f *hints.Facts) *conversationState {
+	hint := hints.SessionHint(hdr, h.s.cfg.Routing.Affinity.SessionHeaders, f)
+	c := &conversationState{key: hints.ConversationKey(keyID, hint, f)}
+	id, target, found := h.s.convs.Get(c.key)
+	c.id = id
+	if !found {
+		c.outcome = routing.AffinityNew
+		return c
+	}
+	c.outcome = routing.AffinityMoved
+	for _, t := range dec.Targets {
+		if t.Name() == target && !h.s.backends.Resting(t.Backend.ID) {
+			if dec.Targets[0].Name() != target {
+				dec.Reason += "; kept on " + target + ", where this conversation started"
+			}
+			routing.Keep(dec, target)
+			c.outcome, c.kept = routing.AffinityKept, target
+			return c
+		}
+	}
+	dec.Reason += "; this conversation was on " + target + ", which is no longer allowed or is resting"
+	return c
+}
+
+// answered stores the target that is answering, so the rest of the
+// conversation follows it; a fall back from the kept target is a move.
+func (c *conversationState) answered(s *Server, rec *record.Record, t routing.Target) {
+	if c == nil {
+		return
+	}
+	if c.outcome == routing.AffinityKept && t.Name() != c.kept {
+		c.outcome = routing.AffinityMoved
+		rec.Affinity = c.outcome
+	}
+	s.convs.Put(c.key, c.id, t.Name())
 }
 
 // order lists the targets to try. Without fallback only the first is
@@ -241,7 +356,7 @@ func translateOptions(b config.Backend) translate.Options {
 	return o
 }
 
-func (h *relay) attempt(w http.ResponseWriter, r *http.Request, dec routing.Decision, body *backend.Body) {
+func (h *relay) attempt(w http.ResponseWriter, r *http.Request, dec routing.Decision, body *backend.Body, conv *conversationState) {
 	rec := record.From(r.Context())
 	targets := h.order(dec)
 	var failed, fellFrom []string
@@ -321,6 +436,7 @@ func (h *relay) attempt(w http.ResponseWriter, r *http.Request, dec routing.Deci
 			fellFrom = append(fellFrom, t.Backend.ID)
 			continue
 		}
+		conv.answered(h.s, rec, t)
 		h.setRoute(w, rec, dec, t, reasonFor())
 		if p.tr != nil {
 			h.passTranslated(w, r, resp, t, cancel, p.tr)
@@ -355,6 +471,9 @@ func (h *relay) setRoute(w http.ResponseWriter, rec *record.Record, dec routing.
 	hd.Set(HeaderModel, routing.HeaderSafe(t.Model))
 	hd.Set(HeaderRule, dec.Rule)
 	hd.Set(HeaderReason, routing.HeaderSafe(reason))
+	if rec.Affinity != "" {
+		hd.Set(HeaderAffinity, rec.Affinity)
+	}
 	rec.Backend, rec.BackendKind, rec.Where = t.Backend.ID, t.Backend.Kind, t.Backend.Where
 	rec.Model, rec.Reason = t.Model, reason
 }

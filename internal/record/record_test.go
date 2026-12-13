@@ -27,7 +27,9 @@ func TestRecordHasNoContentFields(t *testing.T) {
 		"backend": true, "backend_kind": true, "where": true, "model": true, "reason": true, "fell_back_from": true,
 		"table_row": true, // exact | repo_any_task | any_repo_task | any_any
 		"machine":   true, // pool machine id, issued by the coordinator
-		"status":    true, "backend_status": true, "first_byte_ms": true, "total_ms": true, "tokens_in": true,
+		// Fixed vocabularies, a configured rule name, and a random id.
+		"repo_source": true, "task_source": true, "classify_rule": true, "affinity": true, "conversation": true,
+		"status": true, "backend_status": true, "first_byte_ms": true, "total_ms": true, "tokens_in": true,
 		"tokens_out": true, "tokens_cache_read": true, "tokens_cache_write": true,
 		"relay_mode": true, "adjusted": true, "bytes_in": true, "bytes_out": true, "error_class": true,
 	}

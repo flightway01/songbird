@@ -24,6 +24,7 @@ import (
 	"github.com/flightway01/songbird/internal/backend"
 	"github.com/flightway01/songbird/internal/config"
 	"github.com/flightway01/songbird/internal/gateway/apierr"
+	"github.com/flightway01/songbird/internal/hints"
 	"github.com/flightway01/songbird/internal/keys"
 	"github.com/flightway01/songbird/internal/record"
 	"github.com/flightway01/songbird/internal/routing"
@@ -82,6 +83,8 @@ type Server struct {
 	authFail *authThrottle
 	draining atomic.Bool
 	models   []byte
+	repos    *hints.RepoMatcher
+	convs    *routing.Conversations
 }
 
 // refuseUnrecorded reports whether new requests must be refused because
@@ -145,6 +148,10 @@ func New(o Options) (*Server, error) {
 	s.conc = newConcurrencyLimiter(s.cfg.Limits.MaxConcurrentPerKey)
 	s.authFail = newAuthThrottle(s.cfg.Limits.AuthFailuresPerMinute, s.now)
 	s.models = modelList(s.cfg)
+	s.repos = hints.NewRepoMatcher(s.cfg.Repos)
+	if a := s.cfg.Routing.Affinity; a.Enabled {
+		s.convs = routing.NewConversations(a.TTL.D(), a.MaxConversations, s.now)
+	}
 	s.records.Notify(s.recordEvent)
 	return s, nil
 }

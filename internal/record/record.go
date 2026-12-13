@@ -77,17 +77,30 @@ type Record struct {
 	Endpoint  string    `json:"endpoint"`
 	// Path is the request path when Endpoint is "other", without the query
 	// and clipped to MaxPath bytes, so compatibility problems can be seen.
-	Path        string `json:"path,omitempty"`
-	Streaming   bool   `json:"streaming"`
-	ModelAsked  string `json:"model_asked,omitempty"`
-	Repo        string `json:"repo,omitempty"`
-	Task        string `json:"task,omitempty"`
-	Rule        string `json:"rule,omitempty"`
-	Backend     string `json:"backend,omitempty"`
-	BackendKind string `json:"backend_kind,omitempty"`
-	Where       string `json:"where,omitempty"`
-	Model       string `json:"model,omitempty"`
-	Reason      string `json:"reason,omitempty"`
+	Path       string `json:"path,omitempty"`
+	Streaming  bool   `json:"streaming"`
+	ModelAsked string `json:"model_asked,omitempty"`
+	Repo       string `json:"repo,omitempty"`
+	// RepoSource says where Repo came from: key_lock, header, detected,
+	// key_default, ambiguous (several configured repos matched; the key's
+	// default, if any, was used) or none.
+	RepoSource string `json:"repo_source,omitempty"`
+	Task       string `json:"task,omitempty"`
+	// TaskSource is header, rule or none; ClassifyRule names the classify
+	// rule that gave the task.
+	TaskSource   string `json:"task_source,omitempty"`
+	ClassifyRule string `json:"classify_rule,omitempty"`
+	// Affinity is new, kept or moved (see docs/routing.md); Conversation is
+	// a random id made when the conversation was first seen, never derived
+	// from anything the client sent.
+	Affinity     string `json:"affinity,omitempty"`
+	Conversation string `json:"conversation,omitempty"`
+	Rule         string `json:"rule,omitempty"`
+	Backend      string `json:"backend,omitempty"`
+	BackendKind  string `json:"backend_kind,omitempty"`
+	Where        string `json:"where,omitempty"`
+	Model        string `json:"model,omitempty"`
+	Reason       string `json:"reason,omitempty"`
 	// TableRow names the kind of routing-table row that chose the target:
 	// exact, repo_any_task, any_repo_task or any_any.
 	TableRow     string   `json:"table_row,omitempty"`

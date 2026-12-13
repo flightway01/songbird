@@ -185,7 +185,7 @@ backends:
 routing:
   rules:
     - {name: default, match: {model: songbird}, targets: [{backend: standin, model: m}], reason: "load test"}
-`, gatewayAddr, filepath.Join(dir, "data"), filepath.Join(dir, "records.jsonl"), standinAddr)), 0o600)
+`, gatewayAddr, filepath.Join(dir, "data"), filepath.Join(dir, "records.jsonl"), standinAddr)+hintConfig()), 0o600)
 
 	// Keys, generated at run time; enough that no key passes its limits.
 	st, err := store.OpenSQLite(context.Background(), filepath.Join(dir, "data"))
@@ -232,18 +232,16 @@ routing:
 	tr := &http.Transport{MaxIdleConnsPerHost: 2000, DisableCompression: true}
 	client := &http.Client{Transport: tr}
 	defer tr.CloseIdleConnections()
-	oaBody := `{"model":"%s","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"hi"}]}`
-	anBody := `{"model":"songbird","stream":true,"max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`
 	direct := func(i int) *http.Request {
-		r, _ := http.NewRequest("POST", "http://"+standinAddr+"/v1/chat/completions", strings.NewReader(fmt.Sprintf(oaBody, "m")))
+		r, _ := http.NewRequest("POST", "http://"+standinAddr+"/v1/chat/completions", bytes.NewReader(oaRequest("m", i)))
 		return r
 	}
 	through := func(i int) *http.Request {
 		var r *http.Request
 		if i%2 == 0 {
-			r, _ = http.NewRequest("POST", "http://"+gatewayAddr+"/v1/chat/completions", strings.NewReader(fmt.Sprintf(oaBody, "songbird")))
+			r, _ = http.NewRequest("POST", "http://"+gatewayAddr+"/v1/chat/completions", bytes.NewReader(oaRequest("songbird", i)))
 		} else {
-			r, _ = http.NewRequest("POST", "http://"+gatewayAddr+"/v1/messages", strings.NewReader(anBody))
+			r, _ = http.NewRequest("POST", "http://"+gatewayAddr+"/v1/messages", bytes.NewReader(anRequest(i)))
 		}
 		r.Header.Set("Authorization", "Bearer "+keyList[i%len(keyList)])
 		return r
@@ -324,6 +322,71 @@ routing:
 		fmt.Fprintf(&table, "%-5d %-12s direct TTFB p50 %s, p99 %s\n", n, "(direct)", spread(direct50), spread(direct99))
 	}
 	fmt.Println(table.String())
+}
+
+// hintConfig adds repos and a classify rule, so the gateway reads every
+// request's system prompt, first message and tools. LOAD_HINTS=0 leaves
+// them out (for a gateway built before they existed).
+func hintConfig() string {
+	if os.Getenv("LOAD_HINTS") == "0" {
+		return ""
+	}
+	return `repos:
+  - {name: payments, paths: [payments-api], remotes: [github.com/example/payments-api]}
+  - {name: web, paths: [work/web]}
+classify:
+  rules:
+    - {name: read-only, task: research, match: {has_tools: true, tools_none: [Edit, Write, Bash]}}
+`
+}
+
+// A request shaped like a coding tool's: a system prompt of about 12 KB
+// naming the working folder, a dozen tools with schemas, and a few turns.
+// Each key is one conversation.
+var (
+	loadSystem = "You are a coding assistant.\n" + strings.Repeat("Follow the project's conventions and keep changes small. ", 200) +
+		"\nWorking directory: /home/dev/src/payments-api\nIs a git repository: true\n"
+	loadTools = []string{"Read", "Grep", "Glob", "Edit", "Write", "Bash", "WebFetch", "TodoWrite", "Task", "NotebookEdit", "LS", "MultiEdit"}
+	loadTurns = []string{"Please add a retry to the payment client.", "Here is the file.", "Run the tests too."}
+)
+
+func oaRequest(model string, i int) []byte {
+	msgs := []map[string]any{{"role": "system", "content": loadSystem}}
+	for j, t := range loadTurns {
+		role := "user"
+		if j%2 == 1 {
+			role = "assistant"
+		}
+		msgs = append(msgs, map[string]any{"role": role, "content": t})
+	}
+	var tools []map[string]any
+	for _, n := range loadTools {
+		tools = append(tools, map[string]any{"type": "function", "function": map[string]any{"name": n, "description": "tool " + n,
+			"parameters": map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"}}}}})
+	}
+	b, _ := json.Marshal(map[string]any{"model": model, "stream": true, "stream_options": map[string]any{"include_usage": true},
+		"user": "load-" + strconv.Itoa(i%numKeys), "messages": msgs, "tools": tools})
+	return b
+}
+
+func anRequest(i int) []byte {
+	var msgs []map[string]any
+	for j, t := range loadTurns {
+		role := "user"
+		if j%2 == 1 {
+			role = "assistant"
+		}
+		msgs = append(msgs, map[string]any{"role": role, "content": []map[string]any{{"type": "text", "text": t}}})
+	}
+	var tools []map[string]any
+	for _, n := range loadTools {
+		tools = append(tools, map[string]any{"name": n, "description": "tool " + n,
+			"input_schema": map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"}}}})
+	}
+	b, _ := json.Marshal(map[string]any{"model": "songbird", "stream": true, "max_tokens": 64,
+		"metadata": map[string]any{"user_id": "load-" + strconv.Itoa(i%numKeys)},
+		"system":   []map[string]any{{"type": "text", "text": loadSystem}}, "messages": msgs, "tools": tools})
+	return b
 }
 
 func envStr(k, def string) string {

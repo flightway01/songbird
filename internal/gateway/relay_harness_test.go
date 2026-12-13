@@ -159,6 +159,9 @@ func newRelay(t *testing.T, mutate func(*config.Config), urls map[string]string)
 		t.Fatal(err)
 	}
 	cfg.DataDir = t.TempDir()
+	// Most tests send identical requests and expect each to be decided
+	// afresh; the affinity tests turn it back on.
+	cfg.Routing.Affinity.Enabled = false
 	if mutate != nil {
 		mutate(cfg)
 	}

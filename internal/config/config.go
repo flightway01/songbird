@@ -67,7 +67,69 @@ type Config struct {
 	Backends []Backend `yaml:"backends"`
 	Routing  Routing   `yaml:"routing"`
 	Pool     Pool      `yaml:"pool"`
+	// Repos names the repos the gateway can recognise in a request when no
+	// header names one. See docs/routing.md.
+	Repos []Repo `yaml:"repos"`
+	// Classify works out a request's task kind when no header gives it.
+	Classify Classify `yaml:"classify"`
 }
+
+// Repo is one repo the gateway can recognise.
+type Repo struct {
+	// Name is the name the routing table, rules and keys use.
+	Name string `yaml:"name"`
+	// Paths are folder names or path suffixes ("payments-api",
+	// "work/payments-api"); a request names the repo when one appears as
+	// whole consecutive segments of an absolute path. Default: the name.
+	Paths []string `yaml:"paths"`
+	// Remotes are substrings of git remote URLs ("github.com/acme/payments").
+	Remotes []string `yaml:"remotes"`
+}
+
+// Classify holds the task-kind rules.
+type Classify struct {
+	Rules []ClassifyRule `yaml:"rules"`
+}
+
+// ClassifyRule gives a task kind to requests matching every condition set
+// in Match. Rules are tried in order; the first match wins.
+type ClassifyRule struct {
+	Name  string        `yaml:"name"`
+	Task  string        `yaml:"task"`
+	Match ClassifyMatch `yaml:"match"`
+}
+
+// ClassifyMatch holds a classify rule's conditions; an empty one holds.
+type ClassifyMatch struct {
+	// Model is an exact name or anchored '*' pattern on the model asked for.
+	Model string `yaml:"model"`
+	// ToolsAny: at least one of these tool names is offered.
+	ToolsAny []string `yaml:"tools_any"`
+	// ToolsAll: every one of these is offered.
+	ToolsAll []string `yaml:"tools_all"`
+	// ToolsNone: none of these is offered.
+	ToolsNone []string `yaml:"tools_none"`
+	// HasTools: the request offers tools (true) or none (false).
+	HasTools *bool `yaml:"has_tools"`
+	// SystemContains: the system prompt contains any of these.
+	SystemContains []string `yaml:"system_contains"`
+	// UserAgent is an exact value or anchored '*' pattern.
+	UserAgent string `yaml:"user_agent"`
+}
+
+// Affinity keeps a conversation on the model that answered its first
+// routed request.
+type Affinity struct {
+	Enabled          bool     `yaml:"enabled"`
+	TTL              Duration `yaml:"ttl"`
+	MaxConversations int      `yaml:"max_conversations"`
+	// SessionHeaders are request headers that carry a client's session id,
+	// tried in order.
+	SessionHeaders []string `yaml:"session_headers"`
+}
+
+// DefaultSessionHeaders are the session headers tried when none are set.
+var DefaultSessionHeaders = []string{"x-claude-code-session-id", "x-session-id"}
 
 // Server is the listener.
 type Server struct {
@@ -231,9 +293,10 @@ func (b Backend) Serves(model string) bool {
 
 // Routing is the Phase 1 policy.
 type Routing struct {
-	AllowDirect bool   `yaml:"allow_direct"`
-	Rules       []Rule `yaml:"rules"`
-	TableFile   string `yaml:"table_file"`
+	AllowDirect bool     `yaml:"allow_direct"`
+	Rules       []Rule   `yaml:"rules"`
+	TableFile   string   `yaml:"table_file"`
+	Affinity    Affinity `yaml:"affinity"`
 }
 
 // Rule is one policy rule, tried in order.
@@ -301,5 +364,10 @@ func Default() *Config {
 			Total:      Duration(30 * time.Minute),
 		},
 		Pool: DefaultPool(),
+		Routing: Routing{Affinity: Affinity{
+			Enabled:          true,
+			TTL:              Duration(30 * time.Minute),
+			MaxConversations: 100000,
+		}},
 	}
 }
