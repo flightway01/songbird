@@ -205,6 +205,7 @@ func sq(x float64) float64 { return x * x }
 // Report is what eval compare writes with --out.
 type Report struct {
 	Generated      time.Time         `json:"generated"`
+	Mode           string            `json:"mode"`
 	Commits        map[string]string `json:"commits"` // repo -> commit the tasks came from
 	Table          string            `json:"table,omitempty"`
 	TableGenerated *time.Time        `json:"table_generated,omitempty"`
@@ -229,7 +230,7 @@ func (r Report) JSON() []byte {
 // Render is the human table.
 func Render(r Report) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Held-back comparison: routed (through the gateway as songbird) vs frontier only\n")
+	fmt.Fprintf(&b, "Held-back comparison, %s mode: routed (through the gateway as songbird) vs frontier only\n", r.Mode)
 	fmt.Fprintf(&b, "difference = routed minus frontier pass rate; interval: %s\n\n", Method)
 	fmt.Fprintf(&b, "%-12s %-8s %5s  %-20s  %-20s  %-15s  %-22s  %-15s  %-21s %s\n",
 		"repo", "kind", "tasks", "routed pass", "frontier pass", "both/r/f/none", "difference", "median r/f", "cost r / f (saving)", "own")

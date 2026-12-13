@@ -124,7 +124,7 @@ models:
   - {name: tiny, endpoint: fake, call: local/tiny, where: own}
   - {name: cut, endpoint: fake, call: local/cut, where: own, max_tokens: 77}
 frontier: {backend: frontier, model: big}
-bars: {pass_rate: 0.8, lower_bound: 0.1, min_tasks: 1}
+bars: {pass_rate: 0.8, lower_bound: 0.1, min_tasks: 1, mode: oneshot}
 held_back_percent: 0
 `, repo, srv.URL+"/v1"))
 	gw := filepath.Join(dir, "gateway.yaml")
@@ -150,7 +150,7 @@ routing:
 		t.Fatalf("selfcheck: %d\n%s\n%s", code, out, errs)
 	}
 	code, out, errs = run(t, append([]string{"run", "--config", cfg, "--model", "tiny", "--kind", "build"}, sb...)...)
-	if code != 0 || !strings.Contains(out, "fixture      build     tiny           2      1") {
+	if code != 0 || !strings.Contains(out, "fixture      build     tiny       oneshot     2      1") {
 		t.Fatalf("run: %d\n%s\n%s", code, out, errs)
 	}
 	if strings.Contains(errs, "Math.min") {
@@ -251,6 +251,7 @@ models:
   - {name: tiny, endpoint: gateway, call: local/tiny, where: own}
 frontier: {backend: frontier, model: big}
 held_back_percent: 90
+bars: {mode: oneshot}
 `, repo, srv.URL+"/v1"))
 	writeFile(t, "gateway.yaml", `
 data_dir: gwdata

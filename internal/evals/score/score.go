@@ -15,12 +15,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/flightway01/songbird/internal/evals/config"
 	"github.com/flightway01/songbird/internal/evals/tasks"
 )
 
 // Cell is one repo × kind × model.
 type Cell struct {
 	Repo, Kind, Model string
+	Mode              string // oneshot or loop; never pooled
 	Run, Passed       int
 	Rate              float64
 	Low, High         float64 // 95% Wilson interval
@@ -28,6 +30,9 @@ type Cell struct {
 	PromptTokens      int // totals
 	CompletionTokens  int
 	Reasons           map[string]int
+	// Loop mode: median steps and tool calls by name over the cell.
+	Steps int
+	Tools map[string]int
 }
 
 // Wilson returns the 95% Wilson score interval for k successes in n trials.
@@ -58,13 +63,13 @@ func Percentile(ds []time.Duration, q float64) time.Duration {
 // Latest keeps the most recent result per task and model, and only the
 // given set ("" keeps all).
 func Latest(rs []tasks.Result, set string) []tasks.Result {
-	idx := map[[2]string]int{}
+	idx := map[[3]string]int{}
 	var out []tasks.Result
 	for _, r := range rs {
 		if set != "" && r.Set != set {
 			continue
 		}
-		k := [2]string{r.TaskID, r.Model}
+		k := [3]string{r.TaskID, r.Model, tasks.ModeOf(r)}
 		if i, ok := idx[k]; ok {
 			if r.Time.After(out[i].Time) {
 				out[i] = r
@@ -81,14 +86,25 @@ func Latest(rs []tasks.Result, set string) []tasks.Result {
 // Results whose call never produced an answer for reasons on our side
 // ("error") still count as run: they are failures the router must see.
 func Cells(rs []tasks.Result, modelOrder []string) []Cell {
-	m := map[[3]string]*Cell{}
-	times := map[[3]string][]time.Duration{}
+	m := map[[4]string]*Cell{}
+	times := map[[4]string][]time.Duration{}
+	steps := map[[4]string][]time.Duration{}
 	for _, r := range rs {
-		k := [3]string{r.Repo, r.Kind, r.Model}
+		mode := tasks.ModeOf(r)
+		k := [4]string{r.Repo, r.Kind, r.Model, mode}
 		c := m[k]
 		if c == nil {
-			c = &Cell{Repo: r.Repo, Kind: r.Kind, Model: r.Model, Reasons: map[string]int{}}
+			c = &Cell{Repo: r.Repo, Kind: r.Kind, Model: r.Model, Mode: mode, Reasons: map[string]int{}}
 			m[k] = c
+		}
+		if mode == config.ModeLoop {
+			steps[k] = append(steps[k], time.Duration(r.Steps))
+			for name, n := range r.Tools {
+				if c.Tools == nil {
+					c.Tools = map[string]int{}
+				}
+				c.Tools[name] += n
+			}
 		}
 		c.Run++
 		if r.Passed {
@@ -97,7 +113,11 @@ func Cells(rs []tasks.Result, modelOrder []string) []Cell {
 		c.Reasons[r.Reason]++
 		c.PromptTokens += r.PromptTokens
 		c.CompletionTokens += r.CompletionTokens
-		times[k] = append(times[k], time.Duration(r.ModelMs)*time.Millisecond)
+		took := r.ModelMs
+		if mode == config.ModeLoop {
+			took = r.LoopMs // what a coding tool waits for: model and tools
+		}
+		times[k] = append(times[k], time.Duration(took)*time.Millisecond)
 	}
 	out := make([]Cell, 0, len(m))
 	for k, c := range m {
@@ -105,6 +125,9 @@ func Cells(rs []tasks.Result, modelOrder []string) []Cell {
 		c.Low, c.High = Wilson(c.Passed, c.Run)
 		c.Median = Percentile(times[k], 0.5)
 		c.P90 = Percentile(times[k], 0.9)
+		if len(steps[k]) > 0 {
+			c.Steps = int(Percentile(steps[k], 0.5))
+		}
 		out = append(out, *c)
 	}
 	rank := func(name string) int {
@@ -125,7 +148,10 @@ func Cells(rs []tasks.Result, modelOrder []string) []Cell {
 		if rank(a.Model) != rank(b.Model) {
 			return rank(a.Model) < rank(b.Model)
 		}
-		return a.Model < b.Model
+		if a.Model != b.Model {
+			return a.Model < b.Model
+		}
+		return a.Mode > b.Mode // oneshot before loop
 	})
 	return out
 }
@@ -134,8 +160,8 @@ func Cells(rs []tasks.Result, modelOrder []string) []Cell {
 // minTasks tasks says so; 0 turns the note off.
 func Render(cells []Cell, minTasks int) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%-12s %-9s %-10s %5s %6s %6s  %-13s %8s %8s %9s  %s\n",
-		"repo", "kind", "model", "run", "passed", "rate", "95% interval", "median", "p90", "tokens", "failures")
+	fmt.Fprintf(&b, "%-12s %-9s %-10s %-7s %5s %6s %6s  %-13s %8s %8s %9s  %s\n",
+		"repo", "kind", "model", "mode", "run", "passed", "rate", "95% interval", "median", "p90", "tokens", "failures")
 	for _, c := range cells {
 		var fails []string
 		keys := make([]string, 0, len(c.Reasons))
@@ -148,9 +174,24 @@ func Render(cells []Cell, minTasks int) string {
 				fails = append(fails, fmt.Sprintf("%s %d", k, c.Reasons[k]))
 			}
 		}
-		fmt.Fprintf(&b, "%-12s %-9s %-10s %5d %6d %5.0f%%  %4.0f%% - %3.0f%% %8s %8s %9d  %s\n",
-			c.Repo, c.Kind, c.Model, c.Run, c.Passed, 100*c.Rate, 100*c.Low, 100*c.High,
+		fmt.Fprintf(&b, "%-12s %-9s %-10s %-7s %5d %6d %5.0f%%  %4.0f%% - %3.0f%% %8s %8s %9d  %s\n",
+			c.Repo, c.Kind, c.Model, c.Mode, c.Run, c.Passed, 100*c.Rate, 100*c.Low, 100*c.High,
 			secs(c.Median), secs(c.P90), c.PromptTokens+c.CompletionTokens, strings.Join(fails, ", "))
+		if c.Mode == config.ModeLoop {
+			names := make([]string, 0, len(c.Tools))
+			for n := range c.Tools {
+				names = append(names, n)
+			}
+			sort.Strings(names)
+			var calls []string
+			for _, n := range names {
+				calls = append(calls, fmt.Sprintf("%s %d", n, c.Tools[n]))
+			}
+			if len(calls) == 0 {
+				calls = []string{"none"}
+			}
+			fmt.Fprintf(&b, "    loop: median %d steps; tool calls: %s\n", c.Steps, strings.Join(calls, ", "))
+		}
 		if c.Run < minTasks {
 			b.WriteString("    too few to decide: " + TooFew(c.Run, minTasks) + "\n")
 		}

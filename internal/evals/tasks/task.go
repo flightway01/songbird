@@ -59,6 +59,14 @@ type Task struct {
 	Question string   `json:"question,omitempty"` // caller, callee or implements
 	Choices  []string `json:"choices,omitempty"`
 	Answer   string   `json:"answer,omitempty"` // a letter
+	// LoopPrompt is the research question for loop mode: no code in it.
+	// Empty when the question was dropped from loop mode (see OneSearch).
+	LoopPrompt string `json:"loop_prompt,omitempty"`
+	// OneSearch marks a research question one search can answer: some
+	// line in the repo names both the subject and the right option, and
+	// none names the subject and a wrong one. Such questions are kept for
+	// one-shot mode and dropped from loop mode.
+	OneSearch bool `json:"one_search,omitempty"`
 }
 
 // TaskID derives a task id from what the task is made of.

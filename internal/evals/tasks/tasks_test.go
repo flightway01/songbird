@@ -282,6 +282,26 @@ func TestGoBuildAndBaselines(t *testing.T) {
 		t.Fatalf("manifest: %+v", m)
 	}
 	checkBaselines(t, e, ts, "go", "\treturn 12345")
+	// Loop mode starts from the blanked file, never the grader's stub,
+	// which keeps the original body after an early return.
+	for _, task := range ts {
+		if task.Kind != "build" {
+			continue
+		}
+		body := strings.TrimSpace(task.Original[strings.Index(task.Original, "{")+1 : strings.LastIndex(task.Original, "}")])
+		if !strings.Contains(task.Base, body) {
+			continue
+		}
+		var got string
+		lo := e.RunLoop(context.Background(), task, &script{steps: []func([]model.Message) model.Message{
+			callTool("read_file", map[string]any{"path": task.Unit.File}),
+			func(msgs []model.Message) model.Message { got = lastTool(msgs); return say("done")(msgs) }}}, "m", loopLim, 0, nil, nil)
+		fn := got[strings.Index(got, "func "+task.Unit.Name+"("):]
+		fn = fn[:strings.Index(fn, "  }\n")]
+		if strings.Contains(fn, "return") || !strings.Contains(fn, "TODO") || lo.Passed {
+			t.Errorf("%s: the loop showed the original body: %+v", task.Unit.Name, lo)
+		}
+	}
 }
 
 func TestIDsAndSplit(t *testing.T) {

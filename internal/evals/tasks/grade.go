@@ -143,6 +143,11 @@ func (e *Engine) GradeCode(ctx context.Context, t Task, code string) Grade {
 	if err != nil {
 		return Grade{Reason: "does-not-fit", Detail: oneLine(err.Error())}
 	}
+	return e.gradeFile(ctx, t, file)
+}
+
+// gradeFile runs the task's tests with the unit's file replaced by file.
+func (e *Engine) gradeFile(ctx context.Context, t Task, file []byte) Grade {
 	tr := e.RunTests(ctx, t.Unit, t.Unit.File, file)
 	g := Grade{Output: tr.Output, Duration: tr.Duration, Slept: tr.Slept}
 	switch {

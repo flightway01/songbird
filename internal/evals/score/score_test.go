@@ -47,7 +47,8 @@ func results(model, repo, kind string, passed, run int, each time.Duration) []ta
 	for i := range run {
 		rs = append(rs, tasks.Result{TaskID: fmt.Sprintf("%s-%s-%d", repo, kind, i), Repo: repo, Kind: kind, Set: tasks.SetTuning,
 			Model: model, Passed: i < passed, Reason: map[bool]string{true: "passed", false: "tests-failed"}[i < passed],
-			ModelMs: each.Milliseconds(), Time: time.Unix(int64(i), 0), PromptTokens: 10, CompletionTokens: 5})
+			ModelMs: each.Milliseconds(), LoopMs: each.Milliseconds(), Time: time.Unix(int64(i), 0), PromptTokens: 10, CompletionTokens: 5,
+			Mode: config.ModeLoop, Steps: 3, Tools: map[string]int{"read_file": 2}})
 	}
 	return rs
 }
@@ -127,14 +128,14 @@ func TestTable(t *testing.T) {
 		t.Fatalf("decisions: %+v", ds)
 	}
 	want := []struct{ target, evidence string }{
-		{"local/mid", "mid passed 17 of 20 build tasks (median 41 s, 95% interval 64-95%); bar 80%"},
-		{"frontier/big", "no local model passed: best was mid at 3 of 20 verify tasks (pass rate 15% below 80%; interval low end 5% below 60%); using the frontier model"},
-		{"frontier/big", "no local model passed: best was small at 10 of 10 research tasks (10 tasks, the bar needs 20); using the frontier model"},
-		{"frontier/big", "no local model met the bars in every kind (build, verify, research): best was small, held back by build tasks (build: median 90 s over the 60 s budget; verify: passed none;"},
-		{"local/mid", "mid passed 17 of 20 build tasks (median 41 s, 95% interval 64-95%), pooled across 1 repo; bar 80%"},
-		{"frontier/big", "best was mid at 3 of 20 verify tasks, pooled across 1 repo"},
-		{"frontier/big", "best was small at 10 of 10 research tasks, pooled across 1 repo (10 tasks, the bar needs 20)"},
-		{"frontier/big", "no local model met the bars in every kind (build, verify, research), pooled across 1 repo: best was small, held back by build tasks"},
+		{"local/mid", "mid passed 17 of 20 build tasks in loop mode (median 41 s, 95% interval 64-95%); bar 80%"},
+		{"frontier/big", "no local model passed: best was mid at 3 of 20 verify tasks in loop mode (pass rate 15% below 80%; interval low end 5% below 60%); using the frontier model"},
+		{"frontier/big", "no local model passed: best was small at 10 of 10 research tasks in loop mode (10 loop-mode tasks, the bar needs 20); using the frontier model"},
+		{"frontier/big", "no local model met the bars in every kind (build, verify, research) in loop mode: best was small, held back by build tasks (build: median 90 s over the 60 s budget; verify: passed none;"},
+		{"local/mid", "mid passed 17 of 20 build tasks in loop mode (median 41 s, 95% interval 64-95%), pooled across 1 repo; bar 80%"},
+		{"frontier/big", "best was mid at 3 of 20 verify tasks in loop mode, pooled across 1 repo"},
+		{"frontier/big", "best was small at 10 of 10 research tasks in loop mode, pooled across 1 repo (10 loop-mode tasks, the bar needs 20)"},
+		{"frontier/big", "no local model met the bars in every kind (build, verify, research) in loop mode, pooled across 1 repo: best was small, held back by build tasks"},
 	}
 	for i, w := range want {
 		d := ds[i]
@@ -157,13 +158,13 @@ func TestTable(t *testing.T) {
 
 func TestTableNeverPicksZero(t *testing.T) {
 	cfg := evalCfg(t)
-	cfg.Bars = config.Bars{PassRate: 0.0001, LowerBound: 0, MinTasks: 1}
+	cfg.Bars = config.Bars{PassRate: 0.0001, LowerBound: 0, MinTasks: 1, Mode: config.ModeLoop}
 	rs := results("small", "payments", "build", 0, 30, time.Second)
 	_, ds := Build(cfg, rs, time.Now())
 	if ds[0].Target.Backend != "frontier" || !strings.Contains(ds[0].Evidence, "passed none") {
 		t.Fatalf("picked a model that passed nothing: %+v", ds[0])
 	}
-	if !strings.Contains(ds[1].Evidence, "no local model was scored on verify tasks") {
+	if !strings.Contains(ds[1].Evidence, "no local model was scored on verify tasks in loop mode") {
 		t.Fatalf("unscored: %+v", ds[1])
 	}
 }
@@ -181,10 +182,10 @@ func TestWildcardsPoolAcrossRepos(t *testing.T) {
 	for _, d := range ds {
 		got[d.Repo+"|"+d.Task] = d
 	}
-	if d := got["payments|build"]; d.Model != "" || !strings.Contains(d.Evidence, "12 tasks, the bar needs 20") {
+	if d := got["payments|build"]; d.Model != "" || !strings.Contains(d.Evidence, "12 loop-mode tasks, the bar needs 20") {
 		t.Errorf("payments build: %+v", d)
 	}
-	if d := got["*|build"]; d.Model != "mid" || !strings.Contains(d.Evidence, "mid passed 23 of 24 build tasks") || !strings.Contains(d.Evidence, "pooled across 2 repos") {
+	if d := got["*|build"]; d.Model != "mid" || !strings.Contains(d.Evidence, "mid passed 23 of 24 build tasks in loop mode") || !strings.Contains(d.Evidence, "pooled across 2 repos") {
 		t.Errorf("pooled build: %+v", d)
 	}
 	// web has build and research: mid passes research but not build there.
@@ -195,7 +196,7 @@ func TestWildcardsPoolAcrossRepos(t *testing.T) {
 	if d := got["*|*"]; d.Model != "mid" || !strings.Contains(d.Evidence, "pooled across 2 repos") {
 		t.Errorf("any any: %+v", d)
 	}
-	if d := got["*|verify"]; d.Model != "" || !strings.Contains(d.Evidence, "no local model was scored on verify tasks, pooled across 0 repos") {
+	if d := got["*|verify"]; d.Model != "" || !strings.Contains(d.Evidence, "no local model was scored on verify tasks in loop mode, pooled across 0 repos") {
 		t.Errorf("pooled verify: %+v", d)
 	}
 }
@@ -221,5 +222,38 @@ func TestPctBelowNeverReadsAsTheBar(t *testing.T) {
 	}
 	if got := pctBelow(0.2, 0.8); got != "20%" {
 		t.Errorf("got %s", got)
+	}
+}
+
+// The modes are never pooled: oneshot results do not decide a loop table,
+// and the evidence says why the cell went to the frontier model.
+func TestModesAreNeverPooled(t *testing.T) {
+	cfg := evalCfg(t)
+	one := results("mid", "payments", "research", 20, 20, time.Second)
+	for i := range one {
+		one[i].Mode = "" // recorded before loop mode: one-shot
+	}
+	loop := results("mid", "payments", "research", 5, 20, time.Second)
+	_, ds := Build(cfg, append(append([]tasks.Result{}, one...), loop...), time.Now())
+	if ds[2].Model != "" || !strings.Contains(ds[2].Evidence, "5 of 20 research tasks in loop mode") {
+		t.Errorf("loop decides: %+v", ds[2])
+	}
+	_, ds = Build(cfg, one, time.Now())
+	if ds[2].Model != "" || !strings.Contains(ds[2].Evidence, "no local model was scored on research tasks in loop mode") ||
+		!strings.Contains(ds[2].Evidence, "there are oneshot results, but bars.mode is loop") {
+		t.Errorf("only oneshot: %+v", ds[2])
+	}
+	cfg.Bars.Mode = config.ModeOneshot
+	_, ds = Build(cfg, one, time.Now())
+	if ds[2].Model != "mid" || !strings.Contains(ds[2].Evidence, "20 of 20 research tasks in oneshot mode") {
+		t.Errorf("oneshot decides: %+v", ds[2])
+	}
+	cells := Cells(append(one, loop...), nil)
+	if len(cells) != 2 || cells[0].Mode != "oneshot" || cells[1].Mode != "loop" || cells[1].Steps != 3 || cells[1].Tools["read_file"] != 40 {
+		t.Errorf("cells: %+v", cells)
+	}
+	out := Render(cells, 0)
+	if !strings.Contains(out, "mode") || !strings.Contains(out, "loop: median 3 steps; tool calls: read_file 40") {
+		t.Errorf("render:\n%s", out)
 	}
 }

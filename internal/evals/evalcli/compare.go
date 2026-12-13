@@ -36,7 +36,11 @@ func runCompare(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	out := c.fs.String("out", "", "also write the numbers as JSON to this file")
 	tablePath := c.fs.String("table", "", "the routing table the gateway runs, for its generated time (default: DATA_DIR/routing-table.json)")
 	fresh := c.fs.Bool("fresh", false, "ignore answers recorded by an earlier compare and ask again")
+	mode := c.fs.String("mode", "", "oneshot or loop (default: bars.mode from the config)")
 	if code := c.parse(args); code >= 0 {
+		return code
+	}
+	if code := c.checkMode(mode); code >= 0 {
 		return code
 	}
 	fail := func(format string, a ...any) int {
@@ -102,13 +106,13 @@ func runCompare(ctx context.Context, args []string, stdout, stderr io.Writer) in
 			return fail("%v", err)
 		}
 		commits[r.Name] = man.Source.Commit
-		held = append(held, selectTasks(ts, *kind, tasks.SetHeld, *limit)...)
+		held = append(held, selectTasks(ts, *kind, tasks.SetHeld, *limit, *mode)...)
 	}
 	if len(held) == 0 {
 		return fail("no held-back tasks to compare (build tasks first, and keep held_back_percent above 0)")
 	}
 
-	dir := filepath.Join(c.cfg.DataDir, "compare")
+	dir := filepath.Join(c.cfg.DataDir, "compare", *mode)
 	load := func(arm string) (map[string]tasks.Result, error) {
 		got := map[string]tasks.Result{}
 		if *fresh {
@@ -144,7 +148,7 @@ func runCompare(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		}
 		return out
 	}
-	runArm := func(arm, call string, ep config.Endpoint, key string, maxTokens int, timeout gwconfig.Duration, hints bool, ts []tasks.Task, into map[string]tasks.Result) error {
+	runArm := func(arm, call string, ep config.Endpoint, key string, maxTokens int, timeout gwconfig.Duration, loop config.Loop, hints bool, ts []tasks.Task, into map[string]tasks.Result) error {
 		if len(ts) == 0 {
 			return nil
 		}
@@ -155,6 +159,7 @@ func runCompare(ctx context.Context, args []string, stdout, stderr io.Writer) in
 			Timeout: timeout.D(), MaxTokens: maxTokens, Temperature: c.cfg.Run.Temperature,
 			CallConcurrency: c.cfg.Run.Concurrency, GradeConcurrency: c.cfg.Sandbox.Concurrency,
 			Engines: engines, Out: filepath.Join(dir, arm+".jsonl"), Log: c.logf,
+			Mode: *mode, Loop: loop,
 		}
 		if hints {
 			o.Headers = func(t tasks.Task) map[string]string {
@@ -174,7 +179,7 @@ func runCompare(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	// Routed first: where each task lands decides whether the frontier arm
 	// needs its own call. Routed requests use the run-wide limits; the
 	// gateway chooses the model, so no one model's limits apply.
-	if err := runArm(armRouted, "songbird", routedEP, routedKey, c.cfg.Run.MaxTokens, c.cfg.Run.Timeout, true, missing(routed, held), routed); err != nil {
+	if err := runArm(armRouted, "songbird", routedEP, routedKey, c.cfg.Run.MaxTokens, c.cfg.Run.Timeout, c.cfg.Run.Loop, true, missing(routed, held), routed); err != nil {
 		_ = os.RemoveAll(c.layout.Work())
 		return fail("%v", err)
 	}
@@ -186,7 +191,7 @@ func runCompare(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		needFrontier = append(needFrontier, t)
 	}
 	fMax, fTimeout := c.cfg.Limits(fr.MaxTokens, fr.Timeout)
-	if err := runArm(armFrontier, frontierCall, frontierEP, frontierKey, fMax, fTimeout, false, needFrontier, frontier); err != nil {
+	if err := runArm(armFrontier, frontierCall, frontierEP, frontierKey, fMax, fTimeout, c.cfg.LoopFor(fr.Loop), false, needFrontier, frontier); err != nil {
 		_ = os.RemoveAll(c.layout.Work())
 		return fail("%v", err)
 	}
@@ -227,6 +232,7 @@ func runCompare(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	groups, overall := compare.Summarise(pairs)
 	rep := compare.Report{
 		Generated: time.Now().UTC(), Commits: commits,
+		Mode:      *mode,
 		RoutedVia: routedEP.ID + " as songbird", FrontierVia: frontierEP.ID + " as " + frontierCall,
 		Method: compare.Method, CostNote: compare.CostNote, Groups: groups, Overall: overall,
 	}

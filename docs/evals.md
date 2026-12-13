@@ -16,6 +16,51 @@ Three kinds, each verified before it is kept and graded without string compariso
 
 Research tasks are a **proxy**: they test reading code, not understanding a codebase.
 
+## Two ways to ask: one-shot and loop
+
+Every task can be asked two ways (`mode`), and the two are scored apart and never pooled.
+
+- **oneshot**: the code the task needs is in the prompt and the model gives one reply, as above.
+- **loop**: the code is not in the prompt. The model gets tools over the task's tree and works in steps, as a
+  coding tool does. Research gets read-only tools: `list_files`, `read_file` (with a line range) and `search`
+  (a fixed string, or a regular expression with `regex: true`); same question, same options, same
+  `ANSWER: X` grading. Build and verify also get `write_file`, `replace_in_file` and `run_tests`. A build
+  task starts from the file with the body removed (a TODO marker), not from the grader's stub. When the model
+  stops, the engine runs the repo's tests on the file as the model left it; that is the grade, whatever the
+  model says. A file left unchanged is `no-edit`.
+
+The engine drives the loop itself with OpenAI-style tool calls. The file tools are carried out by the engine,
+not by a shell: paths are relative to the task's snapshot and confined to it (`os.Root`: absolute paths, `..`
+and symlinks that lead out are refused), output is capped (400 lines a read, 80 search hits, 300 listed
+files), and only the file the task is about can be changed, in memory. `run_tests` is the only tool that
+runs code: in a throwaway sandboxed copy, through the same runner and time cap as grading. There is no shell
+tool.
+
+Limits per attempt, in `run.loop` and per model (`models[].loop`, `frontier.loop`): `max_steps` (replies;
+default 12), `max_tokens` (prompt and completion over the whole loop; default 64000) and `max_time` (wall
+time, tools included; default 10m). Recorded per attempt: mode, steps, tool calls by name, tokens over the
+loop, model time and loop time. New failure reasons: `out-of-steps`, `out-of-tokens`, `loop-timed-out`,
+`no-edit`, and `bad-tool-call`: a call to a tool that does not exist, with arguments that are not a JSON
+object, or written as JSON text instead of through the tool interface. The model is told once what went
+wrong and may go on; the second such call ends the attempt. A build or verify loop that ends early is still
+graded on its file: a fix that passes the tests passes.
+
+**Questions one search answers.** A research question is dropped from loop mode (kept for one-shot) when a
+single search for its subject answers it without reading code: some line in the repo names both the subject
+and the right option, and no line names the subject and a wrong one (in Go, an assertion such as
+`var _ Store = (*memStore)(nil)` is the usual case). `eval build` counts them under
+`research (loop mode): one search for the subject answers it`. Other questions still need the model to find
+the subject, read the candidates and decide.
+
+**Options that name files.** The one-shot option labels name each function's file (`` `walkList` in
+src/walk.mjs ``). On the prototype, 22 of 40 questions could be answered from that alone: the right option was
+the only one in the file the question names. `eval build` counts them under
+`research (one-shot, kept): the option labels' file names give the answer`; they are kept so one-shot scores
+stay comparable with earlier runs. Loop-mode options are bare names, so the model has to find each one.
+
+Each loop attempt's whole conversation is kept with its result (`transcript`, data directory only, never
+logged), so failures can be read.
+
 Tasks come from the committed tree at `HEAD`, never from uncommitted files. A task id derives from the
 commit, the unit, the seed and the kind; the same commit and seed give the same tasks. Each task goes to a
 tuning set or a held-back set by its id. Nothing is tuned on the held-back set; it exists for Phase 4's
@@ -97,6 +142,12 @@ The gateway's lookup order and the `table_row` field in its route record are des
 The table's backend and model names must match names in the gateway's config: the gateway applies a row
 only when its target is one the matched rule already allows, so a table chooses among allowed targets and
 never adds one. `--gateway-config` checks the table with the gateway's own loader before writing it.
+
+**Mode.** `bars.mode` (default `loop`) says which mode's results decide a cell; the evidence names the mode
+(`small passed 17 of 20 research tasks in loop mode (...)`). With too few results in that mode the evidence
+says so and the cell goes to the frontier target, even when the other mode has results. `eval run` and
+`eval compare` take `--mode`, defaulting to `bars.mode`. In loop mode the time measured against the kind's
+budget is the whole loop.
 
 **Cut-off answers.** A reply that ended on the output or context limit (finish reason `length`) with
 nothing gradable in it is `cut-off`, not `no-code`: it measures the limit, not the model. `scores` lists it

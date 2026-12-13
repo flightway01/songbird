@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/flightway01/songbird/internal/evals/config"
 	"github.com/flightway01/songbird/internal/evals/model"
 )
 
@@ -41,6 +42,17 @@ type Result struct {
 	// gateway and said where it sent the request.
 	RoutedTo string `json:"routed_to,omitempty"`
 
+	// Mode is oneshot or loop; results recorded before loop mode existed
+	// have none and are one-shot (see ModeOf).
+	Mode string `json:"mode,omitempty"`
+	// Loop mode: replies the model gave, tool calls by name ("(bad)" for
+	// one that could not be used), and wall time of the whole loop.
+	Steps  int            `json:"steps,omitempty"`
+	Tools  map[string]int `json:"tools,omitempty"`
+	LoopMs int64          `json:"loop_ms,omitempty"`
+	// Transcript is the loop's conversation; data directory only.
+	Transcript []model.Message `json:"transcript,omitempty"`
+
 	// Slept counts attempts (model calls or test runs) thrown away and run
 	// again because the machine slept during them.
 	Slept int `json:"slept,omitempty"`
@@ -65,6 +77,9 @@ type RunOptions struct {
 	// Headers, when set, gives the request headers for a task (the
 	// gateway's repo and task hints).
 	Headers func(Task) map[string]string
+	// Mode is oneshot (default) or loop; Loop bounds each loop attempt.
+	Mode string
+	Loop config.Loop
 	// CallConcurrency bounds model calls; GradeConcurrency bounds test runs.
 	CallConcurrency, GradeConcurrency int
 	// Engines grade tasks, one per repo.
@@ -130,6 +145,23 @@ func RunModel(ctx context.Context, ts []Task, o RunOptions) ([]Result, error) {
 			defer callers.Done()
 			for i := range calls {
 				t := ts[i]
+				if o.Mode == config.ModeLoop {
+					runLoopTask(ctx, i, t, o, logf, func(r Result, err error) {
+						if err != nil {
+							mu.Lock()
+							if engineErr == nil {
+								engineErr = fmt.Errorf("task %s: %w", t.ID, err)
+							}
+							mu.Unlock()
+							stop()
+							return
+						}
+						if ctx.Err() == nil {
+							record(i, r)
+						}
+					})
+					continue
+				}
 				var rep model.Reply
 				var err error
 				slept := 0
@@ -165,7 +197,7 @@ func RunModel(ctx context.Context, ts []Task, o RunOptions) ([]Result, error) {
 					Call: o.Call, Endpoint: o.Endpoint, Time: time.Now().UTC(),
 					TTFBms: a.reply.TTFB.Milliseconds(), ModelMs: a.reply.Total.Milliseconds(),
 					PromptTokens: a.reply.PromptTokens, CompletionTokens: a.reply.CompletionTokens,
-					Finish: a.reply.FinishReason, Reply: a.reply.Text, Slept: a.slept}
+					Finish: a.reply.FinishReason, Reply: a.reply.Text, Slept: a.slept, Mode: config.ModeOneshot}
 				if a.reply.Backend != "" {
 					r.RoutedTo = a.reply.Backend + "/" + a.reply.Model
 				}
@@ -226,6 +258,75 @@ func RunModel(ctx context.Context, ts []Task, o RunOptions) ([]Result, error) {
 		return results[:0], err
 	}
 	return results, nil
+}
+
+// ModeOf is a result's mode; results from before loop mode are one-shot.
+func ModeOf(r Result) string {
+	if r.Mode == "" {
+		return config.ModeOneshot
+	}
+	return r.Mode
+}
+
+// runLoopTask runs one task in loop mode, retrying when the machine slept,
+// and hands the result (or an engine fault) to done.
+func runLoopTask(ctx context.Context, i int, t Task, o RunOptions, logf func(string, ...any), done func(Result, error)) {
+	r := Result{TaskID: t.ID, Repo: t.Repo, Commit: t.Commit, Kind: t.Kind, Set: t.Set, Model: o.Model,
+		Call: o.Call, Endpoint: o.Endpoint, Mode: config.ModeLoop}
+	eng := o.Engines[t.Repo]
+	tc, ok := o.Client.(ToolCaller)
+	switch {
+	case eng == nil:
+		r.Time, r.Reason, r.Detail = time.Now().UTC(), "error", "no grader for repo "+t.Repo
+		done(r, nil)
+		return
+	case !ok:
+		done(r, fmt.Errorf("the model client cannot offer tools"))
+		return
+	}
+	r.Sandbox = eng.Runner.Name()
+	var hdr map[string]string
+	if o.Headers != nil {
+		hdr = o.Headers(t)
+	}
+	lim := LoopLimits{Loop: o.Loop, MaxReply: o.MaxTokens, Call: o.Timeout}
+	var lo LoopOutcome
+	var took time.Duration
+	slept := 0
+	for {
+		sp := startSpan()
+		start := time.Now()
+		lo = eng.RunLoop(ctx, t, tc, o.Call, lim, o.Temperature, o.Extra, hdr)
+		took = time.Since(start)
+		gap := sp.slept()
+		if gap == 0 || slept == maxSleepRetries || ctx.Err() != nil {
+			break
+		}
+		slept++
+		logf("%s %s: the machine slept for %s during the loop; running it again", o.Model, t.ID, gap.Round(time.Second))
+	}
+	if lo.Err != nil {
+		done(r, lo.Err)
+		return
+	}
+	r.Time = time.Now().UTC()
+	r.Passed, r.Reason, r.Detail, r.Output = lo.Passed, lo.Reason, lo.Detail, lo.Output
+	r.Steps, r.Tools, r.Finish = lo.Steps, lo.Tools, lo.Finish
+	r.PromptTokens, r.CompletionTokens = lo.PromptTokens, lo.CompletionTokens
+	r.ModelMs, r.LoopMs, r.GradeMs = lo.ModelTime.Milliseconds(), took.Milliseconds(), lo.Duration.Milliseconds()
+	r.Reply, r.Slept, r.Transcript = lo.Final, slept+lo.Slept, lo.Transcript
+	if lo.Backend != "" {
+		r.RoutedTo = lo.Backend + "/" + lo.Model
+	}
+	switch {
+	case errors.Is(lo.ModelErr, model.ErrTimeout):
+		r.Reason, r.Detail = "model-timed-out", "no complete reply within "+o.Timeout.String()
+	case lo.ModelErr != nil:
+		r.Reason, r.Detail = "model-error", oneLine(lo.ModelErr.Error())
+	case !r.Passed && CutOff(lo.Finish, r.Reason):
+		r.Reason, r.Detail = "cut-off", "the last reply ended on the output or context limit ("+r.Reason+")"
+	}
+	done(r, nil)
 }
 
 // CutOff reports whether a failed answer is one the output or context

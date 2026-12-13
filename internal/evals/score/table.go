@@ -64,7 +64,7 @@ func Check(c Cell, cfg *config.Config) (ok bool, why []string) {
 		why = append(why, "passed none")
 	}
 	if c.Run < b.MinTasks {
-		why = append(why, TooFew(c.Run, b.MinTasks))
+		why = append(why, fmt.Sprintf("%d %s-mode tasks, the bar needs %d", c.Run, c.Mode, b.MinTasks))
 	}
 	if c.Rate < b.PassRate {
 		why = append(why, fmt.Sprintf("pass rate %s below %.0f%%", pctBelow(c.Rate, b.PassRate), 100*b.PassRate))
@@ -128,24 +128,40 @@ func judge(cfg *config.Config, model string, kinds []string, get func(kind strin
 }
 
 func describe(c Cell) string {
-	return fmt.Sprintf("%d of %d %s tasks (median %s, 95%% interval %.0f-%.0f%%)",
-		c.Passed, c.Run, c.Kind, secs(c.Median), 100*c.Low, 100*c.High)
+	return fmt.Sprintf("%d of %d %s tasks in %s mode (median %s, 95%% interval %.0f-%.0f%%)",
+		c.Passed, c.Run, c.Kind, c.Mode, secs(c.Median), 100*c.Low, 100*c.High)
 }
 
 // decide picks the first local model, in preference order, that passes;
 // otherwise the frontier target, naming the best local model and what held
 // it back. scope is "" for one repo, or words such as "pooled across 2 repos".
-func decide(cfg *config.Config, repo, task string, kinds []string, get func(model, kind string) (Cell, bool), scope string) Decision {
+//
+// The cell is decided on one mode's results (bars.mode). When there are
+// none, other says whether the other mode has results, so the evidence can
+// say why they do not count.
+func decide(cfg *config.Config, repo, task string, kinds []string, get func(model, kind string) (Cell, bool), scope string, other bool) Decision {
 	d := Decision{TableCell: TableCell{Repo: repo, Task: task, Target: Target{cfg.Frontier.Backend, cfg.Frontier.Model}}}
-	what := task + " tasks"
+	mode := cfg.Bars.Mode
+	what := task + " tasks in " + mode + " mode"
 	if task == Any {
-		what = "every kind (" + strings.Join(kinds, ", ") + ")"
+		what = "every kind (" + strings.Join(kinds, ", ") + ") in " + mode + " mode"
 	}
 	if scope != "" {
 		scope = ", " + scope
 	}
+	none := func() string {
+		w := what
+		if task == Any {
+			w = "any kind in " + mode + " mode"
+		}
+		s := fmt.Sprintf("no local model was scored on %s%s; using the frontier model", w, scope)
+		if other {
+			s += fmt.Sprintf(" (there are %s results, but bars.mode is %s and the modes are never pooled)", otherMode(mode), mode)
+		}
+		return s
+	}
 	if len(kinds) == 0 {
-		d.Evidence = fmt.Sprintf("no local model was scored on %s%s; using the frontier model", what, scope)
+		d.Evidence = none()
 		return d
 	}
 	var best *verdict
@@ -173,7 +189,7 @@ func decide(cfg *config.Config, repo, task string, kinds []string, get func(mode
 		}
 	}
 	if best == nil {
-		d.Evidence = fmt.Sprintf("no local model was scored on %s%s; using the frontier model", what, scope)
+		d.Evidence = none()
 		return d
 	}
 	if task == Any {
@@ -188,9 +204,16 @@ func decide(cfg *config.Config, repo, task string, kinds []string, get func(mode
 	if note := CutOff(c); note != "" {
 		why = append(why, note)
 	}
-	d.Evidence = fmt.Sprintf("no local model passed: best was %s at %d of %d %s tasks%s (%s); using the frontier model",
-		best.model, c.Passed, c.Run, task, scope, strings.Join(why, "; "))
+	d.Evidence = fmt.Sprintf("no local model passed: best was %s at %d of %d %s tasks in %s mode%s (%s); using the frontier model",
+		best.model, c.Passed, c.Run, task, mode, scope, strings.Join(why, "; "))
 	return d
+}
+
+func otherMode(m string) string {
+	if m == config.ModeLoop {
+		return config.ModeOneshot
+	}
+	return config.ModeLoop
 }
 
 func pooled(n int) string {
@@ -206,6 +229,17 @@ func pooled(n int) string {
 // passes across repos; ("*", "*") pools and needs every kind. A model that
 // passed nothing is never chosen.
 func Build(cfg *config.Config, rs []tasks.Result, now time.Time) (Table, []Decision) {
+	// One mode decides; the other is only mentioned when it is all there is.
+	otherRepo := map[string]bool{}
+	var mine []tasks.Result
+	for _, r := range rs {
+		if tasks.ModeOf(r) == cfg.Bars.Mode {
+			mine = append(mine, r)
+		} else {
+			otherRepo[r.Repo], otherRepo[Any] = true, true
+		}
+	}
+	rs = mine
 	var order []string
 	for _, m := range cfg.Models {
 		order = append(order, m.Name)
@@ -247,7 +281,7 @@ func Build(cfg *config.Config, rs []tasks.Result, now time.Time) (Table, []Decis
 		return out
 	}
 
-	t := Table{Version: 2, Generated: now.UTC(), Source: "songbird eval table (tuning set)"}
+	t := Table{Version: 2, Generated: now.UTC(), Source: "songbird eval table (tuning set, " + cfg.Bars.Mode + " mode)"}
 	var ds []Decision
 	add := func(d Decision) {
 		t.Cells = append(t.Cells, d.TableCell)
@@ -259,9 +293,9 @@ func Build(cfg *config.Config, rs []tasks.Result, now time.Time) (Table, []Decis
 			if slices.Contains(repoKinds[r.Name], kind) {
 				ks = []string{kind}
 			}
-			add(decide(cfg, r.Name, kind, ks, get(r.Name), ""))
+			add(decide(cfg, r.Name, kind, ks, get(r.Name), "", otherRepo[r.Name]))
 		}
-		add(decide(cfg, r.Name, Any, inOrder(repoKinds[r.Name]), get(r.Name), ""))
+		add(decide(cfg, r.Name, Any, inOrder(repoKinds[r.Name]), get(r.Name), "", otherRepo[r.Name]))
 	}
 	var allKinds []string
 	for _, kind := range config.Kinds {
@@ -271,13 +305,13 @@ func Build(cfg *config.Config, rs []tasks.Result, now time.Time) (Table, []Decis
 			ks = []string{kind}
 			allKinds = append(allKinds, kind)
 		}
-		add(decide(cfg, Any, kind, ks, get(Any), pooled(n)))
+		add(decide(cfg, Any, kind, ks, get(Any), pooled(n), otherRepo[Any]))
 	}
 	repos := map[string]bool{}
 	for _, r := range rs {
 		repos[r.Repo] = true
 	}
-	add(decide(cfg, Any, Any, allKinds, get(Any), pooled(len(repos))))
+	add(decide(cfg, Any, Any, allKinds, get(Any), pooled(len(repos)), otherRepo[Any]))
 	return t, ds
 }
 
