@@ -7,9 +7,9 @@ its code exists. Update the Status column as phases land.
 |---|---|---|---|
 | 0 | **Foundation:** one repository, tests, automatic checks, no secrets | A fresh copy builds and passes tests with one command | Done (12 Dec 2026) |
 | 1 | **Gateway:** endpoint, API keys, a logged reason per route | Existing coding tools work through it unchanged, under load | In progress |
-| 2 | **Compute pool:** agent, coordinator, enrolment, model delivery, health | Several machines answer as one endpoint; unplugging one loses no other request; a laptop in use is left alone | In progress |
+| 2 | **Compute pool:** agent, coordinator, enrolment, model delivery, health | Several machines answer as one endpoint; unplugging one loses no other request; a laptop in use is left alone | In progress: merged (13 Dec 2026); shown on one machine with several agent processes, not yet on separate machines |
 | 3 | **Evals from real code**, run on the pool when idle | A repeatable eval on three real repos where a strong model clearly beats a weak one | In progress: engine merged (13 Dec 2026), first real runs under way |
-| 4 | **Routing and placement on evidence** | On held-back tasks, routed traffic matches frontier-only quality at a measured lower cost | Not started |
+| 4 | **Routing and placement on evidence** | On held-back tasks, routed traffic matches frontier-only quality at a measured lower cost | Started: a table written from real scores drives the gateway; the held-back comparison has not been run |
 | 5 | **Company controls:** single sign-on, roles, budgets, audit log, rules for which machines may see which repos | A security reviewer's checklist passes | Not started |
 | 6 | **Made to sell:** admin console, signed installers, rollout through device-management tools, licence keys, offline install, docs | An outsider installs it from the docs alone | Not started |
 | 7 | **Pilot** | The pilot team keeps using it | Not started |
@@ -26,6 +26,45 @@ gateway work they touch has landed.
 | 1b | Backends, same-protocol relay with streaming, routing policy, fallback, reasons | Done |
 | 1c | Translation between the two inbound protocols, both directions, with streaming and tool calls | Done |
 | 1d | Proof: official client libraries and a real coding tool through the gateway, a load test, a security review | In progress. Done: both client libraries pass in all four client-and-backend combinations; a real coding tool completes a tool loop through the gateway; an independent security review found seven problems and all are fixed and re-tested. Left: load numbers |
+
+## What has been shown so far
+
+All of this was run on one laptop on 13 Dec 2026. There is no frontier key on that machine, so the
+"frontier" in these runs is a stand-in: a second local model behind the frontier backend.
+
+- **Coding tools through the gateway.** Both official client libraries pass 24 of 24 cases in pass-through
+  and in translation. A real coding tool completed a tool loop through the gateway against a local model,
+  routed by its own model name.
+- **Tasks from real code.** From this repository the engine built and verified 122 Go tasks and 104 Node
+  tasks. A task is kept only if the repo's own tests pass on the original code and fail when the code is
+  removed or broken.
+- **One model, different results by task.** A 3-billion-parameter local model, graded by those tests:
+
+  | Repo | Build | Verify | Research |
+  |---|---|---|---|
+  | Go code | 6 of 37 | 6 of 28 | 20 of 22 |
+  | Node prototype | 1 of 23 | 3 of 17 | 24 of 27 |
+
+- **Routing on that evidence.** The table written from those scores sent research requests to the company's
+  own machine and build and verify requests to the frontier stand-in, each with the evidence as its reason.
+  A request with no repo or task, or for a repo the table has not seen, fell back to the written rule.
+- **The pool as the own-machines target.** One agent served the same model file through a real engine; a
+  research request was answered by that machine and the route record names it.
+- **Several machines as one endpoint.** With three agent processes and a stand-in engine, 30 concurrent
+  requests spread across all three; killing one machine cut off only the requests in flight on it.
+
+What these runs do not show: separate machines, a real frontier model, a third-party repository, load, or
+the held-back comparison Phase 4 is judged by.
+
+Two things the runs taught:
+
+- **How a model is served changes its score.** Served by the pool with four request slots sharing a
+  4,096-token context, the same model failed 13 of 49 research tasks that it could answer when served with
+  the full context, because those prompts no longer fitted. Evidence has to be measured through the path
+  that will serve the traffic, and the pool needs a context setting per model.
+- **A sleeping laptop looks like a hung system.** One test appeared to stall for 75 minutes; the machine
+  had gone to sleep. Long runs are now kept awake, and the engine is being taught to discard attempts that
+  span a sleep.
 
 ## What the prototype already showed
 
