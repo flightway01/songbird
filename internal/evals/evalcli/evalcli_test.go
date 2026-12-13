@@ -80,7 +80,9 @@ func TestEndToEnd(t *testing.T) {
 	// and a wrong double, and research with A.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Messages []struct{ Content string } `json:"messages"`
+			Model     string                     `json:"model"`
+			MaxTokens int                        `json:"max_tokens"`
+			Messages  []struct{ Content string } `json:"messages"`
 		}
 		b, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(b, &req)
@@ -92,8 +94,16 @@ func TestEndToEnd(t *testing.T) {
 		case strings.Contains(prompt, "`double`"):
 			reply = "```js\nfunction double(x) {\n  return x;\n}\n```"
 		}
+		finish := "stop"
+		if req.Model == "local/cut" {
+			// A model that thinks out loud until the limit stops it.
+			reply, finish = "Let me consider each option carefully. First", "length"
+			if req.MaxTokens != 77 {
+				reply = "per-model max_tokens was not used"
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":7}}`, reply)
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q},"finish_reason":%q}],"usage":{"prompt_tokens":5,"completion_tokens":7}}`, reply, finish)
 	}))
 	defer srv.Close()
 
@@ -111,6 +121,7 @@ endpoints:
   - {id: fake, base_url: %q}
 models:
   - {name: tiny, endpoint: fake, call: local/tiny, where: own}
+  - {name: cut, endpoint: fake, call: local/cut, where: own, max_tokens: 77}
 frontier: {backend: frontier, model: big}
 bars: {pass_rate: 0.8, lower_bound: 0.1, min_tasks: 1}
 held_back_percent: 0
@@ -119,7 +130,7 @@ held_back_percent: 0
 	writeFile(t, gw, `
 data_dir: gwdata
 backends:
-  - {id: local, kind: openai, base_url: "http://127.0.0.1:1/v1", where: own, models: [tiny]}
+  - {id: local, kind: openai, base_url: "http://127.0.0.1:1/v1", where: own, models: [tiny, cut]}
   - {id: frontier, kind: openai, base_url: "http://127.0.0.1:2/v1", where: frontier, models: [big]}
 routing:
   rules:
@@ -143,6 +154,11 @@ routing:
 	}
 	if strings.Contains(errs, "Math.min") {
 		t.Fatal("a model reply leaked into the log")
+	}
+	// Answers cut off by the output limit are counted apart and warned about.
+	code, out, errs = run(t, append([]string{"run", "--config", cfg, "--model", "cut", "--kind", "build"}, sb...)...)
+	if code != 0 || !strings.Contains(out, "cut-off") || !strings.Contains(errs, "were cut off by the output or context limit (max_tokens 77)") {
+		t.Fatalf("cut-off run: %d\n%s\n%s", code, out, errs)
 	}
 	code, out, _ = run(t, "scores", "--config", cfg)
 	if code != 0 || !strings.Contains(out, "50%") {

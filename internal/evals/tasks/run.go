@@ -173,6 +173,9 @@ func RunModel(ctx context.Context, ts []Task, o RunOptions) ([]Result, error) {
 					r.GradeMs = time.Since(start).Milliseconds()
 					r.Passed, r.Reason, r.Detail, r.Output = g.Passed, g.Reason, g.Detail, g.Output
 					r.Slept += g.Slept
+					if CutOff(a.reply.FinishReason, r.Reason) {
+						r.Reason, r.Detail = "cut-off", "the reply ended on the output or context limit ("+r.Reason+")"
+					}
 					if g.Err != nil {
 						mu.Lock()
 						if engineErr == nil {
@@ -210,6 +213,20 @@ func RunModel(ctx context.Context, ts []Task, o RunOptions) ([]Result, error) {
 		return results[:0], err
 	}
 	return results, nil
+}
+
+// CutOff reports whether a failed answer is one the output or context
+// limit cut short: the reply ended on the limit and nothing gradable came
+// of it. Scores count it apart, since it measures the limit, not the model.
+func CutOff(finish, reason string) bool {
+	if finish != "length" {
+		return false
+	}
+	switch reason {
+	case "no-code", "no-answer", "does-not-fit", "does-not-compile":
+		return true
+	}
+	return false
 }
 
 // LoadResults reads every result recorded for a model.

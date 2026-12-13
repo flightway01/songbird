@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	gwconfig "github.com/flightway01/songbird/internal/config"
 )
 
 const good = `
@@ -113,5 +116,24 @@ func TestStarIsNotARepoName(t *testing.T) {
 	}
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "wildcard") {
 		t.Fatalf("%v", err)
+	}
+}
+
+func TestPerModelLimits(t *testing.T) {
+	c, err := Parse([]byte(good))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, d := c.Limits(0, 0); n != c.Run.MaxTokens || d != c.Run.Timeout {
+		t.Errorf("defaults: %d %v", n, d)
+	}
+	if n, d := c.Limits(8192, gwconfig.Duration(time.Minute)); n != 8192 || d.D() != time.Minute {
+		t.Errorf("override: %d %v", n, d)
+	}
+	c.Models[0].MaxTokens = -1
+	c.Frontier.Endpoint = "nowhere"
+	err = c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "must not be negative") || !strings.Contains(err.Error(), "frontier.endpoint") {
+		t.Errorf("%v", err)
 	}
 }

@@ -98,3 +98,21 @@ func TestNoSleepNoRetry(t *testing.T) {
 		t.Fatal("a span with no sleep reported one")
 	}
 }
+
+func TestCutOffNeedsTheLimitAndNoAnswer(t *testing.T) {
+	for _, c := range []struct {
+		finish, reason string
+		want           bool
+	}{
+		{"length", "no-code", true},
+		{"length", "no-answer", true},
+		{"length", "does-not-compile", true},
+		{"length", "tests-failed", false}, // a whole answer that is wrong is the model's
+		{"stop", "no-code", false},
+		{"", "no-code", false},
+	} {
+		if got := CutOff(c.finish, c.reason); got != c.want {
+			t.Errorf("CutOff(%q, %q) = %v", c.finish, c.reason, got)
+		}
+	}
+}

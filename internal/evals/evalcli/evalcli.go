@@ -290,12 +290,13 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		all = append(all, selectTasks(ts, *kind, *set, *limit)...)
 	}
-	c.logf("running %s on %d tasks (set %s, limit %d per repo and kind)", m.Name, len(all), *set, *limit)
+	maxTokens, timeout := c.cfg.Limits(m.MaxTokens, m.Timeout)
+	c.logf("running %s on %d tasks (set %s, limit %d per repo and kind; max_tokens %d, timeout %s)", m.Name, len(all), *set, *limit, maxTokens, timeout)
 	start := time.Now()
 	rs, err := tasks.RunModel(ctx, all, tasks.RunOptions{
 		Model: m.Name, Call: m.Call, Endpoint: ep.ID,
 		Client: &model.Client{BaseURL: ep.BaseURL, Key: key}, Extra: m.Extra,
-		Timeout: c.cfg.Run.Timeout.D(), MaxTokens: c.cfg.Run.MaxTokens, Temperature: c.cfg.Run.Temperature,
+		Timeout: timeout.D(), MaxTokens: maxTokens, Temperature: c.cfg.Run.Temperature,
 		CallConcurrency: c.cfg.Run.Concurrency, GradeConcurrency: c.cfg.Sandbox.Concurrency,
 		Engines: engines, Out: c.layout.Results(m.Name), Log: c.logf,
 	})
@@ -305,6 +306,17 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	c.logf("done in %s", time.Since(start).Round(time.Second))
+	cut := 0
+	for _, r := range rs {
+		if r.Reason == "cut-off" {
+			cut++
+		}
+	}
+	if len(rs) > 0 && 4*cut > len(rs) {
+		fmt.Fprintf(stderr, "WARNING: %d of %d answers from %s were cut off by the output or context limit (max_tokens %d). "+
+			"These scores measure the limit, not the model: raise max_tokens (per model in the config) or the context and run again.\n",
+			cut, len(rs), m.Name, maxTokens)
+	}
 	fmt.Fprint(stdout, score.Render(score.Cells(rs, []string{m.Name}), c.cfg.Bars.MinTasks))
 	return exitOK
 }
