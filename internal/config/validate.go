@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"maps"
+	"math"
 	"net"
 	"net/url"
 	"regexp"
@@ -214,6 +216,16 @@ func (c *Config) Validate() Errors {
 			}
 			mseen[m] = true
 		}
+		for _, m := range slices.Sorted(maps.Keys(b.Prices)) {
+			pr := b.Prices[m]
+			pp := fmt.Sprintf("%s.prices[%q]", p, m)
+			if !mseen[m] {
+				add(pp, "backend %q does not list model %q", b.ID, m)
+			}
+			if pr.InputPerMTok < 0 || pr.OutputPerMTok < 0 || math.IsNaN(pr.InputPerMTok) || math.IsNaN(pr.OutputPerMTok) {
+				add(pp, "prices must not be negative")
+			}
+		}
 		if b.AnthropicVersion != "" && b.Kind != KindAnthropic {
 			add(p+".anthropic_version", "only applies to anthropic backends")
 		} else if b.AnthropicVersion != "" && !versionRe.MatchString(b.AnthropicVersion) {
@@ -273,6 +285,9 @@ func (c *Config) Validate() Errors {
 		}
 		if msg := modelPatternProblem(r.Match.Model); msg != "" {
 			add(p+".match.model", "%s, got %q", msg, r.Match.Model)
+		}
+		if strings.Contains(r.Match.Repo, "*") {
+			add(p+".match.repo", `"*" is not a repo name (leave match.repo empty to match any repo)`)
 		}
 		if r.Match.Task != "" && !slices.Contains(Tasks, r.Match.Task) {
 			add(p+".match.task", "must be empty, build, verify or research, got %q", r.Match.Task)

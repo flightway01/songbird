@@ -12,8 +12,29 @@ import (
 	"github.com/flightway01/songbird/internal/config"
 )
 
-// TableVersion is the only routing-table schema version understood.
-const TableVersion = 1
+// TableVersion is the newest routing-table schema version. Version 1 has
+// only exact (repo, task) cells; version 2 adds wildcard rows, where "*"
+// stands for any repo or any task.
+const TableVersion = 2
+
+// Any is the wildcard in a version 2 row.
+const Any = "*"
+
+// Which kind of row answered a lookup. The route record carries these words.
+const (
+	RowExact       = "exact"
+	RowRepoAnyTask = "repo_any_task"
+	RowAnyRepoTask = "any_repo_task"
+	RowAnyAny      = "any_any"
+)
+
+// rowWords says in plain words which kind of row answered, for the reason.
+var rowWords = map[string]string{
+	RowExact:       "the row for this repo and task",
+	RowRepoAnyTask: "the row for this repo and any task",
+	RowAnyRepoTask: "the row for this task pooled across repos",
+	RowAnyAny:      "the row for any repo and any task",
+}
 
 // Table maps (repo, task) to a target with its evidence. Phase 3 produces
 // it; until then a converted prototype table can be loaded.
@@ -24,6 +45,7 @@ type Table struct {
 	Cells     []TableCell `json:"cells"`
 
 	index map[[2]string]TableCell
+	repos map[string]bool // repos with at least one row of their own
 }
 
 // TableCell is one entry.
@@ -34,9 +56,41 @@ type TableCell struct {
 	Evidence string        `json:"evidence"`
 }
 
-func (t *Table) lookup(repo, task string) (TableCell, bool) {
-	c, ok := t.index[[2]string{repo, task}]
-	return c, ok
+// lookup finds the row for a request, most specific first:
+//
+//  1. exact (repo, task);
+//  2. with a task: ("*", task), when the repo is unknown, missing, or has
+//     no row for that task;
+//  3. with no task and a known repo: (repo, "*");
+//  4. ("*", "*").
+//
+// A repo is known when the table has a row of its own for it. The second
+// result names the kind of row; "" means no row.
+func (t *Table) lookup(repo, task string) (TableCell, string) {
+	get := func(r, k string) (TableCell, bool) {
+		c, ok := t.index[[2]string{r, k}]
+		return c, ok
+	}
+	known := repo != "" && t.repos[repo]
+	if known && task != "" {
+		if c, ok := get(repo, task); ok {
+			return c, RowExact
+		}
+	}
+	if task != "" {
+		if c, ok := get(Any, task); ok {
+			return c, RowAnyRepoTask
+		}
+	}
+	if known && task == "" {
+		if c, ok := get(repo, Any); ok {
+			return c, RowRepoAnyTask
+		}
+	}
+	if c, ok := get(Any, Any); ok {
+		return c, RowAnyAny
+	}
+	return TableCell{}, ""
 }
 
 // LoadTable reads and validates a table file against cfg. An empty path
@@ -67,20 +121,33 @@ func ParseTable(data []byte, cfg *config.Config) (*Table, error) {
 	add := func(path, format string, args ...any) {
 		errs = append(errs, config.FieldError{Path: path, Message: fmt.Sprintf(format, args...)})
 	}
-	if t.Version != TableVersion {
-		add("version", "must be %d, got %d", TableVersion, t.Version)
+	if t.Version != 1 && t.Version != 2 {
+		add("version", "must be 1 or 2, got %d", t.Version)
 	}
 	if t.Generated.IsZero() {
 		add("generated", "required (RFC 3339 time)")
 	}
 	t.index = map[[2]string]TableCell{}
+	t.repos = map[string]bool{}
+	wild := t.Version >= 2
 	for i, c := range t.Cells {
 		p := fmt.Sprintf("cells[%d]", i)
-		if strings.TrimSpace(c.Repo) == "" {
+		switch {
+		case strings.TrimSpace(c.Repo) == "":
 			add(p+".repo", "required")
+		case c.Repo == Any && !wild:
+			add(p+".repo", `"*" needs table version 2`)
+		case c.Repo != Any && strings.Contains(c.Repo, Any):
+			add(p+".repo", `"*" stands alone, never inside a name`)
+		case c.Repo != Any:
+			t.repos[c.Repo] = true
 		}
-		if !slices.Contains(config.Tasks, c.Task) {
-			add(p+".task", "must be build, verify or research, got %q", c.Task)
+		switch {
+		case c.Task == Any && wild:
+		case c.Task == Any:
+			add(p+".task", `"*" needs table version 2`)
+		case !slices.Contains(config.Tasks, c.Task):
+			add(p+".task", "must be build, verify, research or *, got %q", c.Task)
 		}
 		b, ok := cfg.Backend(c.Target.Backend)
 		switch {

@@ -33,6 +33,7 @@ type Request struct {
 	Seed        int64
 	Extra       map[string]any
 	Timeout     time.Duration
+	Headers     map[string]string // extra request headers (the gateway's hints)
 }
 
 // Reply is what came back, with timings.
@@ -43,6 +44,10 @@ type Reply struct {
 	PromptTokens     int
 	CompletionTokens int
 	FinishReason     string
+	// Backend and Model are where the Songbird gateway sent the request
+	// (its x-songbird-backend and x-songbird-model headers); empty when
+	// the endpoint is not the gateway.
+	Backend, Model string
 }
 
 // maxReply caps how much reply text is kept.
@@ -85,6 +90,9 @@ func (c *Client) Chat(ctx context.Context, r Request) (Reply, error) {
 	if c.Key != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Key)
 	}
+	for k, v := range r.Headers {
+		req.Header.Set(k, v)
+	}
 	hc := c.HTTP
 	if hc == nil {
 		hc = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -95,11 +103,13 @@ func (c *Client) Chat(ctx context.Context, r Request) (Reply, error) {
 		return Reply{Total: time.Since(start)}, timeoutOr(ctx, err)
 	}
 	defer resp.Body.Close()
+	routed := Reply{Backend: resp.Header.Get("x-songbird-backend"), Model: resp.Header.Get("x-songbird-model")}
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return Reply{Total: time.Since(start)}, fmt.Errorf("endpoint answered %d: %s", resp.StatusCode, oneLine(string(msg)))
+		routed.Total = time.Since(start)
+		return routed, fmt.Errorf("endpoint answered %d: %s", resp.StatusCode, oneLine(string(msg)))
 	}
-	var out Reply
+	out := routed
 	var text strings.Builder
 	br := bufio.NewReaderSize(resp.Body, 64<<10)
 	first := true

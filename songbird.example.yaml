@@ -118,6 +118,11 @@ backends:
     where: frontier
     models: ["claude-sonnet-4-5"]
     credential_env: "SONGBIRD_FRONTIER_KEY"
+    # Optional prices per model, per million tokens (never negative). Not
+    # used to route; `songbird eval compare` costs each way of answering
+    # with them. Models on where: own backends cost 0 unless priced here.
+    # prices:   (example figures; use your own contract's)
+    #   "claude-sonnet-4-5": {input_per_mtok: 3.0, output_per_mtok: 15.0}
     # Sent as anthropic-version only when the client sends none.
     anthropic_version: "2026-10-21"
     # Used only when an OpenAI-style client is routed here and the request
@@ -166,12 +171,16 @@ routing:
     #   fallback: none
     #   reason: "coding tool sent its own model name; local by policy"
 
-  # Optional routing table (JSON, version 1), loaded at start: repo and task
-  # kind to a target, with its evidence. When a request to "songbird", or one
-  # matched by a model pattern, carries both x-songbird-repo and
-  # x-songbird-task and a cell matches, the cell's target goes first, but only
-  # if the matched rule lists that target: rules say what is allowed, the
-  # table chooses among it. Empty means rules only.
+  # Optional routing table (JSON), loaded at start: rows of repo and task
+  # kind to a target, with its evidence. `songbird eval table` writes version
+  # 2, which adds wildcard rows ("*" for any repo or any task); version 1 is
+  # still accepted. For a request to "songbird", or one matched by a model
+  # pattern, the first row found in this order answers: exact (repo, task);
+  # ("*", task) when the repo is unknown or has no row for the task;
+  # (repo, "*") when no task is given; ("*", "*"). Its target goes first, but
+  # only if the matched rule lists it: rules say what is allowed, the table
+  # chooses among it. The route record's table_row says which row answered.
+  # Empty means rules only.
   table_file: ""
 
 # The compute pool (off by default). When enabled, `songbird serve` also runs

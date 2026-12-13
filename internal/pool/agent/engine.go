@@ -57,6 +57,15 @@ type ExecLauncher struct {
 	// Guard, when set, starts a guard beside each engine that stops it if
 	// the agent dies (see RunGuard).
 	Guard GuardCommand
+
+	// commandOf returns a running process's command line; nil means ask
+	// ps. Tests set it, since ps is a setuid program that a sandbox refuses.
+	commandOf func(pid int) (string, error)
+}
+
+func psCommand(pid int) (string, error) {
+	out, err := exec.Command("ps", "-o", "command=", "-p", strconv.Itoa(pid)).Output()
+	return string(out), err
 }
 
 type execProc struct {
@@ -153,8 +162,12 @@ func (l ExecLauncher) Reap() int {
 		if err != nil || pid <= 1 || syscall.Kill(pid, 0) != nil {
 			continue
 		}
-		out, err := exec.Command("ps", "-o", "command=", "-p", strconv.Itoa(pid)).Output()
-		if err != nil || !strings.Contains(string(out), l.Path) {
+		commandOf := l.commandOf
+		if commandOf == nil {
+			commandOf = psCommand
+		}
+		out, err := commandOf(pid)
+		if err != nil || !strings.Contains(out, l.Path) {
 			continue
 		}
 		if syscall.Kill(-pid, syscall.SIGTERM) == nil || syscall.Kill(pid, syscall.SIGTERM) == nil {

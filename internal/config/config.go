@@ -174,6 +174,26 @@ type Backend struct {
 	// refuse reasoning_effort for models that do not reason, so the default
 	// is drop for where: own and send otherwise.
 	ReasoningEffort string `yaml:"reasoning_effort"`
+
+	// Prices, per model this backend lists, in currency per million tokens.
+	// Optional: eval compare uses them to cost each arm. A model with no
+	// price costs 0 on an own backend and is reported as unpriced otherwise.
+	Prices map[string]Price `yaml:"prices"`
+}
+
+// Price is what a model costs per million input and output tokens.
+type Price struct {
+	InputPerMTok  float64 `yaml:"input_per_mtok"`
+	OutputPerMTok float64 `yaml:"output_per_mtok"`
+}
+
+// PriceOf returns the model's price and whether one is known: listed, or
+// an own backend's model (own machines default to 0).
+func (b Backend) PriceOf(model string) (Price, bool) {
+	if p, ok := b.Prices[model]; ok {
+		return p, true
+	}
+	return Price{}, b.Where == WhereOwn
 }
 
 // Translation defaults.

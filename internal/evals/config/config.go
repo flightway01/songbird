@@ -31,9 +31,9 @@ type Config struct {
 	Repos           []Repo     `yaml:"repos"`
 	Endpoints       []Endpoint `yaml:"endpoints"`
 	// Models in order of preference: cheapest first.
-	Models   []Model         `yaml:"models"`
-	Frontier gwconfig.Target `yaml:"frontier"`
-	Bars     Bars            `yaml:"bars"`
+	Models   []Model  `yaml:"models"`
+	Frontier Frontier `yaml:"frontier"`
+	Bars     Bars     `yaml:"bars"`
 	// TimeBudget is the largest median model time a kind may have.
 	TimeBudget map[string]gwconfig.Duration `yaml:"time_budget"`
 	Run        Run                          `yaml:"run"`
@@ -86,6 +86,40 @@ type Model struct {
 	// Extra fields merged into each request body (for example a reasoning
 	// setting the server understands).
 	Extra map[string]any `yaml:"extra"`
+	// MaxTokens and Timeout override run.max_tokens and run.timeout for
+	// this model (a model that reasons at length needs more of both).
+	MaxTokens int               `yaml:"max_tokens"`
+	Timeout   gwconfig.Duration `yaml:"timeout"`
+}
+
+// Frontier is the target a cell gets when no local model passed, and the
+// other arm of eval compare.
+type Frontier struct {
+	Backend string `yaml:"backend"`
+	Model   string `yaml:"model"`
+	// Endpoint and Call say how eval compare reaches it: by default the
+	// endpoint of the first model, as <backend>/<model>.
+	Endpoint  string            `yaml:"endpoint"`
+	Call      string            `yaml:"call"`
+	MaxTokens int               `yaml:"max_tokens"`
+	Timeout   gwconfig.Duration `yaml:"timeout"`
+}
+
+// Target is the gateway target the frontier names.
+func (f Frontier) Target() gwconfig.Target {
+	return gwconfig.Target{Backend: f.Backend, Model: f.Model}
+}
+
+// Limits returns the max tokens and timeout for a model, its own values
+// over the run-wide ones.
+func (c *Config) Limits(maxTokens int, timeout gwconfig.Duration) (int, gwconfig.Duration) {
+	if maxTokens <= 0 {
+		maxTokens = c.Run.MaxTokens
+	}
+	if timeout <= 0 {
+		timeout = c.Run.Timeout
+	}
+	return maxTokens, timeout
 }
 
 // Bars decide whether a model passed a repo and kind.
@@ -198,8 +232,8 @@ func (c *Config) Validate() error {
 	seen := map[string]bool{}
 	for i, r := range c.Repos {
 		p := fmt.Sprintf("repos[%d]", i)
-		if r.Name == "" || strings.ContainsAny(r.Name, "/\\ ") {
-			add("%s.name: required, without slashes or spaces", p)
+		if r.Name == "" || strings.ContainsAny(r.Name, "/\\ *") {
+			add("%s.name: required, without slashes, spaces or * (the table's wildcard)", p)
 		}
 		if seen["repo:"+r.Name] {
 			add("%s.name: duplicate %q", p, r.Name)
@@ -236,12 +270,21 @@ func (c *Config) Validate() error {
 		if m.Target.Backend == "" || m.Target.Model == "" {
 			add("%s.target: backend and model required (or a call of the form backend/model)", p)
 		}
+		if m.MaxTokens < 0 || m.Timeout < 0 {
+			add("%s: max_tokens and timeout must not be negative", p)
+		}
 		if !slices.Contains([]string{"own", "rented", "frontier"}, m.Where) {
 			add("%s.where: must be own, rented or frontier, got %q", p, m.Where)
 		}
 	}
 	if c.Frontier.Backend == "" || c.Frontier.Model == "" {
 		add("frontier: backend and model required; it is where a cell goes when no local model passed")
+	}
+	if c.Frontier.Endpoint != "" && !seen["ep:"+c.Frontier.Endpoint] {
+		add("frontier.endpoint: no endpoint with id %q", c.Frontier.Endpoint)
+	}
+	if c.Frontier.MaxTokens < 0 || c.Frontier.Timeout < 0 {
+		add("frontier: max_tokens and timeout must not be negative")
 	}
 	if c.Bars.PassRate <= 0 || c.Bars.PassRate > 1 || c.Bars.LowerBound < 0 || c.Bars.LowerBound > c.Bars.PassRate {
 		add("bars: need 0 < pass_rate <= 1 and 0 <= lower_bound <= pass_rate")

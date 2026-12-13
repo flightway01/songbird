@@ -150,7 +150,8 @@ func TestTable(t *testing.T) {
 	// Hit: the cell's target first, then the rule's others (fallback allowed).
 	d, _ := r.Decide(Request{Model: "songbird", Repo: "payments-api", Task: "verify"})
 	if !d.Table || names(d) != "local/mid,local/small,frontier/big" ||
-		d.Reason != `table: passed 9 of 10 verify tasks (task verify; rule "default")` {
+		d.TableRow != RowExact ||
+		d.Reason != `table: passed 9 of 10 verify tasks (answered by the row for this repo and task; task verify; rule "default")` {
 		t.Errorf("hit: %s %q", names(d), d.Reason)
 	}
 	// Miss: no repo, other task, or a named model.
@@ -184,7 +185,7 @@ func TestTable(t *testing.T) {
 func TestTableValidation(t *testing.T) {
 	t.Parallel()
 	c := cfg(t, nil)
-	bad := `{"version":2,"generated":"2026-12-01T00:00:00Z","source":"x","cells":[
+	bad := `{"version":3,"generated":"2026-12-01T00:00:00Z","source":"x","cells":[
 	 {"repo":"","task":"deploy","target":{"backend":"nowhere","model":"x"},"evidence":""},
 	 {"repo":"a","task":"build","target":{"backend":"local","model":"big"},"evidence":"e"},
 	 {"repo":"a","task":"build","target":{"backend":"local","model":"small"},"evidence":"e"}]}`
@@ -192,8 +193,8 @@ func TestTableValidation(t *testing.T) {
 	if err == nil {
 		t.Fatal("bad table accepted")
 	}
-	for _, w := range []string{"version: must be 1", "cells[0].repo", "cells[0].task", `cells[0].target.backend: no backend with id "nowhere"`,
-		"cells[0].evidence", `cells[1].target.model: backend "local" does not list model "big"`, "cells[2]: duplicate cell"} {
+	for _, w := range []string{"cells[0].repo", "cells[0].task", `cells[0].target.backend: no backend with id "nowhere"`,
+		"version: must be 1 or 2", "cells[0].evidence", `cells[1].target.model: backend "local" does not list model "big"`, "cells[2]: duplicate cell"} {
 		if !strings.Contains(err.Error(), w) {
 			t.Errorf("missing %q in:\n%v", w, err)
 		}
@@ -258,5 +259,64 @@ func TestModelPatternRules(t *testing.T) {
 	}
 	if _, err := r.Decide(Request{Model: "xclaude-1"}); !errors.Is(err, ErrNoRoute) {
 		t.Errorf("anchored: %v", err)
+	}
+}
+
+// Version 2 wildcard rows and the lookup order.
+const wildJSON = `{"version":2,"generated":"2026-12-01T00:00:00Z","source":"evals",
+ "cells":[
+  {"repo":"payments-api","task":"verify","target":{"backend":"local","model":"mid"},"evidence":"exact"},
+  {"repo":"payments-api","task":"*","target":{"backend":"local","model":"small"},"evidence":"repo any"},
+  {"repo":"*","task":"build","target":{"backend":"frontier","model":"big"},"evidence":"pooled build"},
+  {"repo":"*","task":"*","target":{"backend":"local","model":"mid"},"evidence":"any any"}]}`
+
+func TestWildcardRows(t *testing.T) {
+	t.Parallel()
+	c := cfg(t, func(c *config.Config) {
+		c.Routing.Rules[4].Targets = append(c.Routing.Rules[4].Targets, config.Target{Backend: "local", Model: "mid"})
+	})
+	tab, err := ParseTable([]byte(wildJSON), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := New(c, tab)
+	for _, tc := range []struct {
+		repo, task, row, first, words string
+	}{
+		{"payments-api", "verify", RowExact, "local/mid", "the row for this repo and task"},
+		{"payments-api", "build", RowAnyRepoTask, "frontier/big", "the row for this task pooled across repos"}, // known repo, no cell for the task
+		{"unknown-repo", "build", RowAnyRepoTask, "frontier/big", "pooled across repos"},
+		{"", "build", RowAnyRepoTask, "frontier/big", "pooled across repos"},
+		{"payments-api", "", RowRepoAnyTask, "local/small", "the row for this repo and any task"},
+		// No (*, research) row: (*, *) answers, but the "research" rule does
+		// not allow its target, so it is ignored and the reason says so.
+		{"payments-api", "research", "", "frontier/big", "answer (the row for any repo and any task) names a target this rule does not allow"},
+		{"unknown-repo", "", RowAnyAny, "local/mid", "any repo and any task"},
+		{"", "", RowAnyAny, "local/mid", "any repo and any task"},
+	} {
+		d, err := r.Decide(Request{Model: "songbird", Repo: tc.repo, Task: tc.task})
+		if err != nil || d.TableRow != tc.row || d.Targets[0].Name() != tc.first || !strings.Contains(d.Reason, tc.words) {
+			t.Errorf("%q/%q: row %q first %s reason %q", tc.repo, tc.task, d.TableRow, d.Targets[0].Name(), d.Reason)
+		}
+	}
+	// A row whose target the rule does not allow is the answer, and is ignored.
+	c2 := cfg(t, nil)
+	tab2, err := ParseTable([]byte(wildJSON), c2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := New(c2, tab2).Decide(Request{Model: "songbird", Repo: "x"})
+	if d.Table || d.TableRow != "" || names(d) != "local/small,frontier/big" ||
+		!strings.Contains(d.Reason, "the routing table's answer (the row for any repo and any task) names a target this rule does not allow") {
+		t.Errorf("disallowed wildcard: %s %q", names(d), d.Reason)
+	}
+	// Wildcards need version 2 and stand alone.
+	for _, bad := range []string{
+		strings.Replace(wildJSON, `"version":2`, `"version":1`, 1),
+		strings.Replace(wildJSON, `"repo":"payments-api","task":"*"`, `"repo":"pay*","task":"*"`, 1),
+	} {
+		if _, err := ParseTable([]byte(bad), c); err == nil {
+			t.Errorf("accepted: %.80s", bad)
+		}
 	}
 }

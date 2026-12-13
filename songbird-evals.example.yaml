@@ -72,8 +72,23 @@ models:
     call: "rented/mid-coder"
     where: rented
     # extra: {reasoning_effort: "none"}   # merged into every request body
+    # A model that reasons at length needs room: these override run.max_tokens
+    # and run.timeout for this model. Answers that end on the output limit
+    # with nothing gradable are counted as cut-off, not as wrong.
+    # max_tokens: 8192
+    # timeout: 600s
 
-frontier: {backend: frontier, model: "frontier-model"}
+# Where a cell goes when no local model passed, and the other arm of
+# `songbird eval compare`. endpoint and call say how compare reaches it
+# (default: the first endpoint, as <backend>/<model>); max_tokens and
+# timeout override the run-wide values for it.
+frontier:
+  backend: frontier
+  model: "frontier-model"
+  # endpoint: gateway
+  # call: "frontier/frontier-model"
+  # max_tokens: 4096
+  # timeout: 300s
 
 bars:
   pass_rate: 0.8      # at least this share of tasks passed

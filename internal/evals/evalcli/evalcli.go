@@ -39,6 +39,7 @@ Subcommands:
   scores     Show scores per repo, kind and model
   table      Write the gateway routing table from the scores
   selfcheck  Grade each task's original code (must pass) and a stub (must fail)
+  compare    On the held-back set: routed through the gateway vs frontier only
 
 Run 'songbird eval <subcommand> -h' for its flags.
 `
@@ -51,6 +52,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	sub := map[string]func(context.Context, []string, io.Writer, io.Writer) int{
 		"build": runBuild, "run": runRun, "scores": runScores, "table": runTable, "selfcheck": runSelfcheck,
+		"compare": runCompare,
 	}[args[0]]
 	if sub == nil {
 		fmt.Fprintf(stderr, "songbird eval: unknown subcommand %q\n\n%s", args[0], usage)
@@ -290,12 +292,13 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		all = append(all, selectTasks(ts, *kind, *set, *limit)...)
 	}
-	c.logf("running %s on %d tasks (set %s, limit %d per repo and kind)", m.Name, len(all), *set, *limit)
+	maxTokens, timeout := c.cfg.Limits(m.MaxTokens, m.Timeout)
+	c.logf("running %s on %d tasks (set %s, limit %d per repo and kind; max_tokens %d, timeout %s)", m.Name, len(all), *set, *limit, maxTokens, timeout)
 	start := time.Now()
 	rs, err := tasks.RunModel(ctx, all, tasks.RunOptions{
 		Model: m.Name, Call: m.Call, Endpoint: ep.ID,
 		Client: &model.Client{BaseURL: ep.BaseURL, Key: key}, Extra: m.Extra,
-		Timeout: c.cfg.Run.Timeout.D(), MaxTokens: c.cfg.Run.MaxTokens, Temperature: c.cfg.Run.Temperature,
+		Timeout: timeout.D(), MaxTokens: maxTokens, Temperature: c.cfg.Run.Temperature,
 		CallConcurrency: c.cfg.Run.Concurrency, GradeConcurrency: c.cfg.Sandbox.Concurrency,
 		Engines: engines, Out: c.layout.Results(m.Name), Log: c.logf,
 	})
@@ -305,26 +308,52 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	c.logf("done in %s", time.Since(start).Round(time.Second))
+	cut := 0
+	for _, r := range rs {
+		if r.Reason == "cut-off" {
+			cut++
+		}
+	}
+	if len(rs) > 0 && 4*cut > len(rs) {
+		fmt.Fprintf(stderr, "WARNING: %d of %d answers from %s were cut off by the output or context limit (max_tokens %d). "+
+			"These scores measure the limit, not the model: raise max_tokens (per model in the config) or the context and run again.\n",
+			cut, len(rs), m.Name, maxTokens)
+	}
 	fmt.Fprint(stdout, score.Render(score.Cells(rs, []string{m.Name}), c.cfg.Bars.MinTasks))
 	return exitOK
 }
 
-func (c *common) cells(set string) ([]score.Cell, error) {
+// results reads every model's latest result per task in the set.
+func (c *common) results(set string) ([]tasks.Result, error) {
 	var rs []tasks.Result
-	var order []string
 	for _, m := range c.cfg.Models {
 		r, err := c.layout.LoadResults(m.Name)
 		if err != nil {
 			return nil, err
 		}
 		rs = append(rs, r...)
-		order = append(order, m.Name)
 	}
 	rs = score.Latest(rs, set)
 	if *c.repo != "" {
 		rs = slices.DeleteFunc(rs, func(r tasks.Result) bool { return r.Repo != *c.repo })
 	}
-	return score.Cells(rs, order), nil
+	return rs, nil
+}
+
+func (c *common) order() []string {
+	var order []string
+	for _, m := range c.cfg.Models {
+		order = append(order, m.Name)
+	}
+	return order
+}
+
+func (c *common) cells(set string) ([]score.Cell, error) {
+	rs, err := c.results(set)
+	if err != nil {
+		return nil, err
+	}
+	return score.Cells(rs, c.order()), nil
 }
 
 func runScores(_ context.Context, args []string, stdout, stderr io.Writer) int {
@@ -356,12 +385,12 @@ func runTable(_ context.Context, args []string, stdout, stderr io.Writer) int {
 	if code := c.parse(args); code >= 0 {
 		return code
 	}
-	cells, err := c.cells(tasks.SetTuning)
+	rs, err := c.results(tasks.SetTuning)
 	if err != nil {
 		fmt.Fprintf(stderr, "songbird eval table: %v\n", err)
 		return exitError
 	}
-	t, ds := score.Build(c.cfg, cells, time.Now())
+	t, ds := score.Build(c.cfg, rs, time.Now())
 	data := t.JSON()
 	if *gw != "" {
 		gcfg, err := gwconfig.Load(*gw, os.Getenv)
