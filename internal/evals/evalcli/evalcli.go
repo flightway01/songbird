@@ -229,13 +229,19 @@ func writeManifest(w io.Writer, m tasks.Manifest, ts []tasks.Task) {
 // selectTasks picks tasks by repo, kind and set, at most limit per repo ×
 // kind. Order is by task id, which is a hash, so the choice is
 // deterministic and unbiased.
-func selectTasks(ts []tasks.Task, kind, set string, limit int) []tasks.Task {
+//
+// In loop mode a task with no loop form (a research question built before
+// loop mode, or one a single search answers) is left out.
+func selectTasks(ts []tasks.Task, kind, set string, limit int, mode string) []tasks.Task {
 	var out []tasks.Task
 	count := map[[2]string]int{}
 	ts = slices.Clone(ts)
 	sort.Slice(ts, func(i, j int) bool { return ts[i].ID < ts[j].ID })
 	for _, t := range ts {
 		if (kind != "" && t.Kind != kind) || (set != "all" && t.Set != set) {
+			continue
+		}
+		if mode == config.ModeLoop && tasks.LoopPrompt(t) == "" {
 			continue
 		}
 		k := [2]string{t.Repo, t.Kind}
@@ -254,7 +260,11 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	kind := c.fs.String("kind", "", "only this kind: build, verify or research")
 	set := c.fs.String("set", tasks.SetTuning, "tuning, held or all")
 	limit := c.fs.Int("limit", 0, "at most this many tasks per repo and kind (0: all)")
+	mode := c.fs.String("mode", "", "oneshot or loop (default: bars.mode from the config)")
 	if code := c.parse(args); code >= 0 {
+		return code
+	}
+	if code := c.checkMode(mode); code >= 0 {
 		return code
 	}
 	m, ok := c.cfg.Model(*modelName)
@@ -290,10 +300,14 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "songbird eval run: %v\n", err)
 			return exitError
 		}
-		all = append(all, selectTasks(ts, *kind, *set, *limit)...)
+		all = append(all, selectTasks(ts, *kind, *set, *limit, *mode)...)
 	}
 	maxTokens, timeout := c.cfg.Limits(m.MaxTokens, m.Timeout)
-	c.logf("running %s on %d tasks (set %s, limit %d per repo and kind; max_tokens %d, timeout %s)", m.Name, len(all), *set, *limit, maxTokens, timeout)
+	loop := c.cfg.LoopFor(m.Loop)
+	c.logf("running %s on %d tasks in %s mode (set %s, limit %d per repo and kind; max_tokens %d, timeout %s)", m.Name, len(all), *mode, *set, *limit, maxTokens, timeout)
+	if *mode == config.ModeLoop {
+		c.logf("loop limits: %d steps, %d tokens, %s per task", loop.MaxSteps, loop.MaxTokens, loop.MaxTime)
+	}
 	start := time.Now()
 	rs, err := tasks.RunModel(ctx, all, tasks.RunOptions{
 		Model: m.Name, Call: m.Call, Endpoint: ep.ID,
@@ -301,6 +315,7 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		Timeout: timeout.D(), MaxTokens: maxTokens, Temperature: c.cfg.Run.Temperature,
 		CallConcurrency: c.cfg.Run.Concurrency, GradeConcurrency: c.cfg.Sandbox.Concurrency,
 		Engines: engines, Out: c.layout.Results(m.Name), Log: c.logf,
+		Mode: *mode, Loop: loop,
 	})
 	_ = os.RemoveAll(c.layout.Work())
 	if err != nil {
@@ -321,6 +336,18 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprint(stdout, score.Render(score.Cells(rs, []string{m.Name}), c.cfg.Bars.MinTasks))
 	return exitOK
+}
+
+// checkMode defaults --mode to bars.mode and checks it; -1 means go on.
+func (c *common) checkMode(mode *string) int {
+	if *mode == "" {
+		*mode = c.cfg.Bars.Mode
+	}
+	if !slices.Contains(config.Modes, *mode) {
+		fmt.Fprintf(c.stderr, "songbird %s: --mode must be oneshot or loop\n", c.fs.Name())
+		return exitUsage
+	}
+	return -1
 }
 
 // results reads every model's latest result per task in the set.
@@ -439,7 +466,7 @@ func runSelfcheck(ctx context.Context, args []string, stdout, stderr io.Writer) 
 			return exitError
 		}
 		for _, kind := range config.Kinds {
-			sel := selectTasks(ts, kind, "all", *limit)
+			sel := selectTasks(ts, kind, "all", *limit, config.ModeOneshot)
 			good, bad := 0, 0
 			for _, t := range sel {
 				right, wrong := selfcheckReplies(t)
