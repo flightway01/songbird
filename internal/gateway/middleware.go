@@ -138,7 +138,9 @@ func (s *Server) record(next http.Handler) http.Handler {
 					rec.FirstByteMS = &ms
 				}
 				rec.BytesOut = rw.bytes
-				s.noteRecordWrite(s.records.Write(rec))
+				// An error here means the record waits in the backlog or,
+				// if that is full, is lost; the writer counts and logs both.
+				_ = s.records.Write(rec)
 			})
 		}
 		defer func() {
@@ -154,8 +156,8 @@ func (s *Server) record(next http.Handler) http.Handler {
 			finish(false)
 		}()
 		if s.refuseUnrecorded() {
-			// Its own record is still attempted on the way out; a success
-			// there is how a recovered disk brings the gateway back.
+			// Its record joins the backlog like any other; the writer's
+			// own retries bring the gateway back once the backlog is written.
 			rec.SetError(record.ErrRecordUnavailable)
 			rw.Header().Set("Retry-After", "5")
 			apierr.WriteFor(rw, r, apierr.Unavailable, "the gateway cannot write its route record right now, so it is not accepting requests; retry shortly")

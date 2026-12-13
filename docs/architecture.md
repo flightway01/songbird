@@ -272,12 +272,19 @@ Anthropic-style backend's input tokens plus its cache-read and cache-write token
 receives is in its own protocol's convention and is not changed by this.
 
 Nothing on the request path waits on disk without a bound. A key lookup waits at most 5 seconds (then 503);
-"last used" is written in the background; a route record or log line waits at most 2 seconds, and while a
-write is stuck further writes fail at once rather than queue. What happens while the route record cannot be
-written is a setting, `log.on_record_failure`: `refuse` (the default) answers new requests 503 in the client's
-protocol and makes `/readyz` report not ready, while requests already streaming finish; `continue` serves
-requests unrecorded and logs how many. The failure and the recovery are each logged once, and the first
-record written after the disk recovers brings the gateway back without a restart.
+"last used" is written in the background; a log line waits at most 2 seconds and is dropped after that.
+
+A route record waits at most 2 seconds to be written. One that fails or does not finish in time is not lost:
+it is kept, in order, in an in-memory backlog of at most 10,000 records or 16 MB, whichever comes first.
+While the backlog is not empty, new records join its tail instead of going to the destination, and a
+background retry writes the head every second, backing off to every five seconds, until the backlog is
+empty. Records that do not fit are dropped and counted. On shutdown the gateway makes one last attempt, of at
+most 5 seconds, to write the backlog, and logs what was lost. A crash while the backlog is not empty loses
+it. What else happens while the backlog is not empty is a setting, `log.on_record_failure`: `refuse` (the
+default) answers new requests 503 in the client's protocol and makes `/readyz` report not ready, while
+requests already streaming finish; `continue` serves requests as usual. The failure is logged once (then at
+most once a minute while it lasts), and the recovery once, with how many records were written late and how
+many were lost. Recovery needs no restart and no traffic: the retry is the probe.
 
 Never recorded: prompts, completions, tool arguments, key secrets, backend credentials. Field names, block
 types, tool names and ids chosen by a client or backend are not recorded either: reasons use fixed wording, and

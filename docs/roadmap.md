@@ -6,7 +6,7 @@ its code exists. Update the Status column as phases land.
 | # | Builds | Done when | Status |
 |---|---|---|---|
 | 0 | **Foundation:** one repository, tests, automatic checks, no secrets | A fresh copy builds and passes tests with one command | Done (12 Dec 2026) |
-| 1 | **Gateway:** endpoint, API keys, a logged reason per route | Existing coding tools work through it unchanged, under load | In progress |
+| 1 | **Gateway:** endpoint, API keys, a logged reason per route | Existing coding tools work through it unchanged, under load | Shown with local and stand-in backends (13 Dec 2026); one check left: a real frontier service |
 | 2 | **Compute pool:** agent, coordinator, enrolment, model delivery, health | Several machines answer as one endpoint; unplugging one loses no other request; a laptop in use is left alone | In progress: merged (13 Dec 2026); the first two parts shown on one machine with several agent processes and with a real engine; not yet on separate machines, and the laptop behaviour is covered by tests only |
 | 3 | **Evals from real code**, run on the pool when idle | A repeatable eval on three real repos where a strong model clearly beats a weak one | In progress: engine merged (13 Dec 2026); run on two repos, both our own; a strong model has not been scored (no frontier key) |
 | 4 | **Routing and placement on evidence** | On held-back tasks, routed traffic matches frontier-only quality at a measured lower cost | Started: a table written from real scores drives the gateway; the held-back comparison has not been run |
@@ -25,7 +25,7 @@ gateway work they touch has landed.
 | 1a | Config, storage, API keys, the server shell, limits, health, the route record | Done |
 | 1b | Backends, same-protocol relay with streaming, routing policy, fallback, reasons | Done |
 | 1c | Translation between the two inbound protocols, both directions, with streaming and tool calls | Done |
-| 1d | Proof: official client libraries and a real coding tool through the gateway, a load test, a security review | In progress. Done: both client libraries pass in all four client-and-backend combinations; a real coding tool completes a tool loop through the gateway; an independent security review found seven problems and all are fixed and re-tested; 1,000 concurrent streamed requests complete against a stand-in backend. Left: keeping route records through a disk stall; a call to a real frontier service (no key on the build machine yet) |
+| 1d | Proof: official client libraries and a real coding tool through the gateway, a load test, a security review | In progress. Done: both client libraries pass in all four client-and-backend combinations; a real coding tool completes a tool loop through the gateway; an independent security review found seven problems and all are fixed and re-tested; 1,000 concurrent streamed requests complete against a stand-in backend; route records survive a stalled or failed disk (500 of 500 in a live test). Left: a call to a real frontier service (no key on the build machine yet) |
 
 ## What has been shown so far
 

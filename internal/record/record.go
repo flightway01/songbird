@@ -235,18 +235,26 @@ func (w *Bounded) Write(p []byte) (int, error) {
 	case <-timer.C:
 		return 0, ErrStalled
 	}
-	b := p
+	// The bytes are copied: on a timeout the write goes on after this call
+	// returns, and the caller may reuse p (the log handler does).
 	w.mu.Lock()
+	b := make([]byte, 0, len(p)+1)
 	if w.partial {
-		b = append([]byte{'\n'}, p...) // end the line a failed write left open
+		b = append(b, '\n') // end the line a failed write left open
 	}
+	b = append(b, p...)
 	w.pending = true
 	w.mu.Unlock()
 	done := make(chan error, 1)
 	go func() {
 		n, err := w.w.Write(b)
 		w.mu.Lock()
-		w.err, w.stuck, w.pending, w.partial = err, false, false, err != nil && n > 0
+		w.err, w.stuck, w.pending = err, false, false
+		if err == nil {
+			w.partial = false
+		} else if n > 0 {
+			w.partial = true // when nothing was written the line is as it was
+		}
 		w.mu.Unlock()
 		<-w.turn
 		done <- err
@@ -276,15 +284,101 @@ func (w *Bounded) Write(p []byte) (int, error) {
 	}
 }
 
-// Writer writes records as JSON lines through a Bounded writer, so a write
-// never blocks a request for longer than Timeout.
+// Backlog limits: records kept in memory while the destination does not
+// take bytes. Whichever limit is reached first applies.
+const (
+	MaxBacklogRecords = 10000
+	MaxBacklogBytes   = 16 << 20
+)
+
+// Retry intervals while the destination is failing: one second, backing off
+// to five.
+var retryBackoff = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 5 * time.Second}
+
+// DefaultFlushTimeout bounds the last attempt to write the backlog on Close.
+const DefaultFlushTimeout = 5 * time.Second
+
+// ErrBacklogged means the record was not written within the write timeout
+// and is kept in the backlog, to be written in order when the destination
+// takes bytes again.
+var ErrBacklogged = errors.New("route record kept in the backlog")
+
+// ErrDropped means the record did not fit in a full backlog and is lost.
+var ErrDropped = errors.New("route record backlog full; record dropped")
+
+// EventKind names a change in the writer's health.
+type EventKind int
+
+// Events, in the order they can happen.
+const (
+	// EventFailing: a write failed or did not finish in time; records now
+	// go to the backlog.
+	EventFailing EventKind = iota + 1
+	// EventStillFailing: at most once a minute while failing.
+	EventStillFailing
+	// EventRecovered: the backlog is written out and empty again.
+	EventRecovered
+	// EventClosed: Close gave up on a backlog that was not empty.
+	EventClosed
+)
+
+// Event reports a change in the writer's health. Late counts records
+// written from the backlog; Lost counts records dropped (and, for
+// EventClosed, those still in the backlog). Both are since the failure
+// began.
+type Event struct {
+	Kind    EventKind
+	Err     error
+	Backlog int
+	Late    int64
+	Lost    int64
+}
+
+type pending struct {
+	b       []byte
+	done    chan error // buffered; gets the outcome of the first write attempt
+	written bool       // set under the writer's lock when written
+}
+
+// Writer writes records as JSON lines. It is safe for concurrent use.
+//
+// One goroutine writes records to the destination, in order. Write waits
+// at most Timeout for its record to be written. A record that fails or does
+// not finish in time stays in an in-memory backlog (MaxBacklogRecords or
+// MaxBacklogBytes) and the writer is unhealthy until that backlog has been
+// written; meanwhile new records join the backlog's tail without waiting,
+// and the head is retried every second, backing off to five. Records that
+// do not fit are dropped and counted. A crash while the backlog is not
+// empty loses it.
 type Writer struct {
-	*Bounded
-	c io.Closer
+	// Timeout bounds how long Write waits; DefaultWriteTimeout when 0.
+	Timeout time.Duration
+
+	w     io.Writer
+	c     io.Closer
+	flush chan struct{} // Close: retry without waiting out the backoff
+
+	backoff []time.Duration // retryBackoff when nil; tests shorten it
+	closed  chan struct{}
+	partial bool // the loop's last failed write may have left half a line
+
+	mu       sync.Mutex
+	queue    []*pending
+	bytes    int
+	failing  bool
+	err      error
+	late     int64
+	lost     int64
+	lastNote time.Time
+	notify   func(Event)
+	stopped  bool
+	running  bool // the loop goroutine is alive
 }
 
 // NewWriter writes records to w.
-func NewWriter(w io.Writer) *Writer { return &Writer{Bounded: NewBounded(w)} }
+func NewWriter(w io.Writer) *Writer {
+	return &Writer{w: w, flush: make(chan struct{}, 1), closed: make(chan struct{})}
+}
 
 // Open returns a writer for "stdout" or a file path. A file is opened
 // append-only and created with mode 0600.
@@ -301,21 +395,238 @@ func Open(dest string) (*Writer, error) {
 	return w, nil
 }
 
-// Write writes one record as one line, waiting at most Timeout.
+// Notify sets the function told about changes in health. It is called with
+// the writer's lock held, in order; it must not call back into the writer.
+func (w *Writer) Notify(f func(Event)) {
+	w.mu.Lock()
+	w.notify = f
+	w.mu.Unlock()
+}
+
+// Healthy reports whether records are being written as they come, that is,
+// the backlog is empty, with the error that made it unhealthy otherwise.
+func (w *Writer) Healthy() (bool, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return !w.failing, w.err
+}
+
+// Backlog reports the records waiting to be written and the records lost
+// since the current failure began.
+func (w *Writer) Backlog() (waiting int, lost int64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.queue), w.lost
+}
+
+func (w *Writer) timeout() time.Duration {
+	if w.Timeout > 0 {
+		return w.Timeout
+	}
+	return DefaultWriteTimeout
+}
+
+// Write writes one record as one line. It returns nil once the record is
+// written, ErrBacklogged if it is kept for later, ErrDropped if it is lost.
 func (w *Writer) Write(r *Record) error {
 	clipAll(r)
 	b, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	_, err = w.Bounded.Write(append(b, '\n'))
-	return err
+	b = append(b, '\n')
+	p := &pending{b: b, done: make(chan error, 1)}
+	w.mu.Lock()
+	if w.stopped || len(w.queue) >= MaxBacklogRecords || w.bytes+len(b) > MaxBacklogBytes {
+		w.lost++
+		w.failLocked(ErrDropped)
+		w.mu.Unlock()
+		return ErrDropped
+	}
+	w.queue = append(w.queue, p)
+	w.bytes += len(b)
+	failing := w.failing
+	if failing {
+		w.noteLocked()
+	}
+	if !w.running {
+		w.running = true
+		go w.loop()
+	}
+	w.mu.Unlock()
+	if failing {
+		return ErrBacklogged
+	}
+	timer := time.NewTimer(w.timeout())
+	defer timer.Stop()
+	select {
+	case err := <-p.done:
+		if err != nil {
+			return ErrBacklogged
+		}
+		return nil
+	case <-timer.C:
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if p.written {
+			return nil // written just as the timer fired
+		}
+		w.failLocked(ErrStalled)
+		return ErrBacklogged
+	}
 }
 
-// Close closes the underlying file, if Open opened one.
+// failLocked marks the writer failing, telling Notify once per failure.
+func (w *Writer) failLocked(err error) {
+	if w.failing {
+		if w.err == nil || errors.Is(w.err, ErrStalled) || errors.Is(w.err, ErrDropped) {
+			w.err = err
+		}
+		return
+	}
+	w.failing, w.err, w.late = true, err, 0
+	w.lastNote = time.Now()
+	if w.notify != nil {
+		w.notify(Event{Kind: EventFailing, Err: err, Backlog: len(w.queue), Lost: w.lost})
+	}
+}
+
+// noteLocked tells Notify, at most once a minute, that writes still fail.
+func (w *Writer) noteLocked() {
+	if now := time.Now(); now.Sub(w.lastNote) >= time.Minute {
+		w.lastNote = now
+		if w.notify != nil {
+			w.notify(Event{Kind: EventStillFailing, Err: w.err, Backlog: len(w.queue), Late: w.late, Lost: w.lost})
+		}
+	}
+}
+
+// loop is the one goroutine that writes to the destination. It runs while
+// records are waiting and exits when there are none, so an idle writer holds
+// no goroutine.
+func (w *Writer) loop() {
+	attempt := 0
+	for {
+		w.mu.Lock()
+		if len(w.queue) == 0 {
+			w.running = false
+			w.mu.Unlock()
+			return
+		}
+		head := w.queue[0]
+		w.mu.Unlock()
+
+		b := head.b
+		if w.partial {
+			b = append([]byte{'\n'}, b...) // end the line a failed write left open
+		}
+		n, err := w.w.Write(b)
+		switch {
+		case err == nil:
+			w.partial = false
+		case n > 0:
+			w.partial = true // else nothing was written and the line is as it was
+		}
+
+		w.mu.Lock()
+		if err == nil {
+			attempt = 0
+			head.written = true
+			w.queue[0] = nil
+			w.queue = w.queue[1:]
+			w.bytes -= len(head.b)
+			if w.failing {
+				w.late++
+				if len(w.queue) == 0 {
+					w.failing, w.err = false, nil
+					if w.notify != nil {
+						w.notify(Event{Kind: EventRecovered, Late: w.late, Lost: w.lost})
+					}
+					w.late, w.lost = 0, 0
+				}
+			}
+			w.mu.Unlock()
+			select {
+			case head.done <- nil:
+			default: // its first attempt already reported
+			}
+			continue
+		}
+		w.failLocked(err)
+		w.err = err
+		w.noteLocked()
+		w.mu.Unlock()
+		select {
+		case head.done <- err:
+		default:
+		}
+		backoff := w.backoff
+		if backoff == nil {
+			backoff = retryBackoff
+		}
+		wait := backoff[min(attempt, len(backoff)-1)]
+		attempt++
+		select {
+		case <-time.After(wait):
+		case <-w.flush:
+		case <-w.closed:
+			w.mu.Lock()
+			w.running = false
+			w.mu.Unlock()
+			return
+		}
+	}
+}
+
+// Close makes one last attempt, of at most DefaultFlushTimeout, to write
+// the backlog, tells Notify what was lost if it is not empty, and closes
+// the file if Open opened one.
 func (w *Writer) Close() error {
+	return w.CloseWithin(DefaultFlushTimeout)
+}
+
+// CloseWithin is Close with its own flush bound.
+func (w *Writer) CloseWithin(flush time.Duration) error {
+	w.mu.Lock()
+	if w.stopped {
+		w.mu.Unlock()
+		return nil
+	}
+	w.stopped = true
+	w.mu.Unlock()
+	deadline := time.Now().Add(flush)
+	for {
+		w.mu.Lock()
+		empty := len(w.queue) == 0
+		w.mu.Unlock()
+		if empty || time.Now().After(deadline) {
+			break
+		}
+		select {
+		case w.flush <- struct{}{}: // retry now rather than after the backoff
+		default:
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	close(w.closed)
+	w.mu.Lock()
+	if n := len(w.queue); n > 0 || w.failing {
+		if w.notify != nil {
+			w.notify(Event{Kind: EventClosed, Err: w.err, Backlog: n, Late: w.late, Lost: w.lost + int64(n)})
+		}
+	}
+	w.mu.Unlock()
 	if w.c == nil {
 		return nil
+	}
+	// Wait briefly for a write in progress before closing the file under it.
+	for end := time.Now().Add(w.timeout()); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		w.mu.Lock()
+		running := w.running
+		w.mu.Unlock()
+		if !running {
+			break
+		}
 	}
 	return w.c.Close()
 }

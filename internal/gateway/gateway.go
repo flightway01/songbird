@@ -82,11 +82,6 @@ type Server struct {
 	authFail *authThrottle
 	draining atomic.Bool
 	models   []byte
-
-	// Route record health, for log.on_record_failure.
-	recordFailing  atomic.Bool
-	unrecorded     atomic.Int64
-	lastRecordNote atomic.Int64 // unix nanoseconds of the last "still failing" log line
 }
 
 // refuseUnrecorded reports whether new requests must be refused because
@@ -99,30 +94,25 @@ func (s *Server) refuseUnrecorded() bool {
 	return !ok
 }
 
-// noteRecordWrite logs changes in the route record's health once, not per
-// request: when writes start failing, (with continue) at most once a minute
-// while they keep failing, and when they recover, with how many requests
-// went unrecorded.
-func (s *Server) noteRecordWrite(err error) {
-	if err == nil {
-		if s.recordFailing.Swap(false) {
-			s.logger.Info("route record is writable again", "unrecorded_requests", s.unrecorded.Swap(0))
-		}
-		return
-	}
-	n := s.unrecorded.Add(1)
-	now := s.now().UnixNano()
-	if !s.recordFailing.Swap(true) {
-		effect := "new requests get 503 until a record can be written"
+// recordEvent logs changes in the route record's health: once when writes
+// start failing, at most once a minute while they keep failing, once on
+// recovery with how many records were written late and how many were lost,
+// and on shutdown if a backlog could not be written.
+func (s *Server) recordEvent(e record.Event) {
+	switch e.Kind {
+	case record.EventFailing:
+		effect := "new requests get 503 until the backlog is written"
 		if s.cfg.Log.OnRecordFailure == config.RecordContinue {
-			effect = "requests are served without a record"
+			effect = "requests are served; their records wait in the backlog"
 		}
-		s.lastRecordNote.Store(now)
-		s.logger.Error("cannot write the route record", "error", err, "on_record_failure", s.cfg.Log.OnRecordFailure, "effect", effect)
-		return
-	}
-	if last := s.lastRecordNote.Load(); now-last >= int64(time.Minute) && s.lastRecordNote.CompareAndSwap(last, now) {
-		s.logger.Warn("route record still cannot be written", "unrecorded_requests", n, "error", err)
+		s.logger.Error("cannot write the route record; keeping records in memory", "error", e.Err,
+			"on_record_failure", s.cfg.Log.OnRecordFailure, "effect", effect)
+	case record.EventStillFailing:
+		s.logger.Warn("route record still cannot be written", "error", e.Err, "backlog", e.Backlog, "lost", e.Lost)
+	case record.EventRecovered:
+		s.logger.Info("route record is writable again", "written_late", e.Late, "lost", e.Lost)
+	case record.EventClosed:
+		s.logger.Error("shutting down with route records unwritten", "error", e.Err, "written_late", e.Late, "lost", e.Lost)
 	}
 }
 
@@ -155,6 +145,7 @@ func New(o Options) (*Server, error) {
 	s.conc = newConcurrencyLimiter(s.cfg.Limits.MaxConcurrentPerKey)
 	s.authFail = newAuthThrottle(s.cfg.Limits.AuthFailuresPerMinute, s.now)
 	s.models = modelList(s.cfg)
+	s.records.Notify(s.recordEvent)
 	return s, nil
 }
 

@@ -81,18 +81,18 @@ func maxRSS() int64 {
 	return int64(ru.Maxrss) * 1024 // KiB on Linux
 }
 
-// standin streams tokens at a fixed rate, OpenAI style.
+// standin streams tokens at a fixed rate, OpenAI style. Each token is sent
+// at a fixed time after the request arrived, so the timer's oversleeping
+// does not add up over the stream.
 func standin(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
 	io.Copy(io.Discard, r.Body)
 	w.Header().Set("Content-Type", "text/event-stream")
 	rc := http.NewResponseController(w)
 	w.WriteHeader(200)
 	rc.Flush()
-	time.Sleep(firstDelay)
 	for i := range tokens {
-		if i > 0 {
-			time.Sleep(tokenGap)
-		}
+		time.Sleep(time.Until(start.Add(firstDelay + time.Duration(i)*tokenGap)))
 		fmt.Fprintf(w, "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"t%d \"}}]}\n\n", i)
 		if rc.Flush() != nil {
 			return
@@ -258,11 +258,22 @@ routing:
 	tr.CloseIdleConnections()
 	time.Sleep(time.Second)
 
+	const runs = 3
 	ms := func(d time.Duration) string { return strconv.FormatFloat(float64(d.Microseconds())/1000, 'f', 1, 64) }
+	// spread shows the median of the runs, with the lowest and highest.
+	spread := func(v []time.Duration) string {
+		v = slices.Clone(v)
+		slices.Sort(v)
+		return fmt.Sprintf("%s (%s..%s)", ms(v[len(v)/2]), ms(v[0]), ms(v[len(v)-1]))
+	}
+	ttfb := func(r result) time.Duration { return r.ttfb }
+	total := func(r result) time.Duration { return r.total }
 	var table strings.Builder
-	fmt.Fprintf(&table, "\nstand-in: first token after %v, then %d tokens %v apart; %d keys; gateway with default limits\n", firstDelay, tokens, tokenGap, numKeys)
-	fmt.Fprintf(&table, "%-6s %-12s %5s %6s | %-27s | %-27s | %9s | %s\n", "conc", "mode", "ok", "failed",
-		"added TTFB ms  p50 / p99", "added total ms  p50 / p99", "peak RSS", "goroutines before/after")
+	fmt.Fprintf(&table, "\nclient, gateway and stand-in all ran on this one machine and shared its CPU and network stack.\n")
+	fmt.Fprintf(&table, "stand-in: first token after %v, then %d tokens %v apart; %d keys; default limits; %d runs per level,\n", firstDelay, tokens, tokenGap, numKeys, runs)
+	fmt.Fprintf(&table, "each after a warm-up; times are gateway minus direct, in ms: median of the runs (lowest..highest).\n\n")
+	fmt.Fprintf(&table, "%-5s %-12s %6s %6s | %-24s %-24s | %-24s %-24s | %8s | %s\n", "conc", "mode", "ok", "failed",
+		"added TTFB p50", "added TTFB p99", "added total p50", "added total p99", "peak RSS", "goroutines before/after")
 	for _, n := range levels {
 		tr.CloseIdleConnections()
 		time.Sleep(time.Second)
@@ -271,40 +282,46 @@ routing:
 		// connections and the difference is the gateway's own work.
 		shoot(client, n, direct, complete)
 		shoot(client, n, through, complete)
-		base := shoot(client, n, direct, complete)
-		gw := shoot(client, n, through, complete)
+		type agg struct {
+			ok, failed             int
+			t50, t99, tot50, tot99 []time.Duration
+		}
+		modes := map[string]*agg{"passthrough": {}, "translated": {}}
+		var direct50, direct99 []time.Duration
+		for range runs {
+			base := shoot(client, n, direct, complete)
+			gw := shoot(client, n, through, complete)
+			direct50 = append(direct50, pct(base, ttfb, .5))
+			direct99 = append(direct99, pct(base, ttfb, .99))
+			for mode, a := range modes {
+				var rs []result
+				for i, r := range gw {
+					if (i%2 == 0) == (mode == "passthrough") {
+						rs = append(rs, r)
+					}
+				}
+				for _, r := range rs {
+					if r.ok {
+						a.ok++
+					} else {
+						a.failed++
+					}
+				}
+				a.t50 = append(a.t50, pct(rs, ttfb, .5)-pct(base, ttfb, .5))
+				a.t99 = append(a.t99, pct(rs, ttfb, .99)-pct(base, ttfb, .99))
+				a.tot50 = append(a.tot50, pct(rs, total, .5)-pct(base, total, .5))
+				a.tot99 = append(a.tot99, pct(rs, total, .99)-pct(base, total, .99))
+			}
+		}
 		tr.CloseIdleConnections()
 		time.Sleep(2 * time.Second) // let finished connections close
 		after := stats(t)
 		for _, mode := range []string{"passthrough", "translated"} {
-			var rs []result
-			for i, r := range gw {
-				if (i%2 == 0) == (mode == "passthrough") {
-					rs = append(rs, r)
-				}
-			}
-			ok := 0
-			for _, r := range rs {
-				if r.ok {
-					ok++
-				}
-			}
-			ttfb := func(r result) time.Duration { return r.ttfb }
-			total := func(r result) time.Duration { return r.total }
-			fmt.Fprintf(&table, "%-6d %-12s %5d %6d | %12s / %-12s | %12s / %-12s | %6d MB | %d / %d\n", n, mode, ok, len(rs)-ok,
-				ms(pct(rs, ttfb, .5)-pct(base, ttfb, .5)), ms(pct(rs, ttfb, .99)-pct(base, ttfb, .99)),
-				ms(pct(rs, total, .5)-pct(base, total, .5)), ms(pct(rs, total, .99)-pct(base, total, .99)),
-				after["maxrss"]>>20, before, after["goroutines"])
+			a := modes[mode]
+			fmt.Fprintf(&table, "%-5d %-12s %6d %6d | %-24s %-24s | %-24s %-24s | %5d MB | %d / %d\n", n, mode, a.ok, a.failed,
+				spread(a.t50), spread(a.t99), spread(a.tot50), spread(a.tot99), after["maxrss"]>>20, before, after["goroutines"])
 		}
-		baseOK := 0
-		for _, r := range base {
-			if r.ok {
-				baseOK++
-			}
-		}
-		fmt.Fprintf(&table, "%-6d %-12s %5d %6d | direct p50/p99 TTFB %s / %s ms, total %s / %s ms\n", n, "(direct)", baseOK, n-baseOK,
-			ms(pct(base, func(r result) time.Duration { return r.ttfb }, .5)), ms(pct(base, func(r result) time.Duration { return r.ttfb }, .99)),
-			ms(pct(base, func(r result) time.Duration { return r.total }, .5)), ms(pct(base, func(r result) time.Duration { return r.total }, .99)))
+		fmt.Fprintf(&table, "%-5d %-12s direct TTFB p50 %s, p99 %s\n", n, "(direct)", spread(direct50), spread(direct99))
 	}
 	fmt.Println(table.String())
 }

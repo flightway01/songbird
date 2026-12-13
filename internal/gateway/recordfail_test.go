@@ -3,6 +3,7 @@ package gateway
 import (
 	"errors"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -11,14 +12,27 @@ import (
 	"github.com/flightway01/songbird/internal/record"
 )
 
+// waitReady polls /readyz, sending nothing else, until it says ready.
+func (h *harness) waitReady(within time.Duration) {
+	h.t.Helper()
+	deadline := time.Now().Add(within)
+	for h.do("GET", "/readyz", "").status != 200 {
+		if time.Now().After(deadline) {
+			h.t.Fatalf("not ready within %v; logs:\n%s", within, h.logs.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // With on_record_failure: refuse, a full disk turns new requests into 503s
-// in each protocol and readyz into not ready, logged once; freeing space
-// brings the gateway back without a restart.
+// in each protocol and readyz into not ready, logged once. Freeing space
+// brings the gateway back with no traffic at all, and every record, served
+// or refused, is written in order.
 func TestRecordFailureRefuse(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil, Handlers{})
 	h.recs.setFault(func() error { return syscall.ENOSPC })
-	// This request is served (the failure is not known yet); its record fails.
+	// Served: the failure is not known until its record is attempted.
 	if r := h.do("GET", "/v1/models", "", h.bearer()...); r.status != 200 {
 		t.Fatalf("first: %d", r.status)
 	}
@@ -38,30 +52,47 @@ func TestRecordFailureRefuse(t *testing.T) {
 	if r := h.do("GET", "/healthz", ""); r.status != 200 {
 		t.Errorf("healthz: %d", r.status)
 	}
-	if n := strings.Count(h.logs.String(), "cannot write the route record"); n != 1 {
-		t.Errorf("failure logged %d times, want once:\n%s", n, h.logs.String())
-	}
-	// Space comes back: the next refused request's record succeeds, and
-	// after that requests are served again.
 	h.recs.setFault(nil)
-	h.do("GET", "/v1/models", "", h.bearer()...)
+	h.waitReady(5 * time.Second)
 	if r := h.do("GET", "/v1/models", "", h.bearer()...); r.status != 200 {
 		t.Errorf("after recovery: %d", r.status)
 	}
-	if r := h.do("GET", "/readyz", ""); r.status != 200 {
-		t.Errorf("readyz after recovery: %d", r.status)
+	recs := h.records(6)
+	if len(recs) != 6 || recs[0]["status"] != float64(200) || recs[5]["status"] != float64(200) {
+		t.Fatalf("records: %v", recs)
 	}
-	if !strings.Contains(h.logs.String(), "route record is writable again") || !strings.Contains(h.logs.String(), `"unrecorded_requests":5`) {
-		t.Errorf("recovery log:\n%s", h.logs.String())
+	for _, rec := range recs[1:5] {
+		if rec["status"] != float64(503) || rec["error_class"] != record.ErrRecordUnavailable {
+			t.Errorf("refused request's record: %v", rec)
+		}
 	}
-	recs := h.records(2)
-	if recs[0]["error_class"] != record.ErrRecordUnavailable || recs[0]["status"] != float64(503) {
-		t.Errorf("refused request's record: %v", recs[0])
+	logs := h.logs.String()
+	if strings.Count(logs, "cannot write the route record") != 1 || !strings.Contains(logs, `"written_late":5,"lost":0`) {
+		t.Errorf("logs:\n%s", logs)
 	}
 }
 
-// A stalled disk: a write never blocks a request for longer than the write
-// timeout, and the gateway refuses while the write is stuck.
+// Many requests failing at the same moment produce one ERROR line and no
+// "still failing" line.
+func TestRecordFailureLoggedOnce(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, func(c *config.Config) { c.Log.OnRecordFailure = config.RecordContinue }, Handlers{})
+	h.recs.setFault(func() error { return errors.New("disk gone") })
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() { defer wg.Done(); h.do("GET", "/v1/models", "", h.bearer()...) }()
+	}
+	wg.Wait()
+	logs := h.logs.String()
+	if strings.Count(logs, "cannot write the route record") != 1 || strings.Contains(logs, "still cannot") {
+		t.Errorf("logs:\n%s", logs)
+	}
+}
+
+// A stalled disk: a request is held at most the write timeout, the gateway
+// refuses while the backlog is not empty, and is ready again on its own once
+// the stall clears.
 func TestRecordStallBounded(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil, Handlers{})
@@ -79,22 +110,16 @@ func TestRecordStallBounded(t *testing.T) {
 	if r := h.do("GET", "/v1/models", "", h.bearer()...); r.status != 503 || time.Since(start) > time.Second {
 		t.Errorf("while stalled: %d after %v", r.status, time.Since(start))
 	}
-	close(release)
 	h.recs.setFault(nil)
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if ok, _ := h.srv.records.Healthy(); ok || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if r := h.do("GET", "/v1/models", "", h.bearer()...); r.status != 200 {
-		t.Errorf("after the stall cleared: %d", r.status)
+	close(release)
+	h.waitReady(3 * time.Second)
+	if recs := h.records(2); len(recs) != 2 || recs[1]["status"] != float64(503) {
+		t.Errorf("records: %v", recs)
 	}
 }
 
-// With continue, requests are served and the count of unrecorded ones is
-// logged when the record recovers.
+// With continue, requests are served while failing, and their records are
+// written late when the destination recovers, with no further traffic.
 func TestRecordFailureContinue(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, func(c *config.Config) { c.Log.OnRecordFailure = config.RecordContinue }, Handlers{})
@@ -108,9 +133,15 @@ func TestRecordFailureContinue(t *testing.T) {
 		t.Errorf("readyz with continue: %d", r.status)
 	}
 	h.recs.setFault(nil)
-	h.do("GET", "/v1/models", "", h.bearer()...)
+	if recs := h.records(4); len(recs) != 4 {
+		t.Errorf("%d records written late, want 4", len(recs))
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for !strings.Contains(h.logs.String(), `"written_late":4`) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
 	logs := h.logs.String()
-	if strings.Count(logs, "cannot write the route record") != 1 || !strings.Contains(logs, `"unrecorded_requests":4`) {
+	if strings.Count(logs, "cannot write the route record") != 1 || !strings.Contains(logs, `"written_late":4,"lost":0`) {
 		t.Errorf("logs:\n%s", logs)
 	}
 }

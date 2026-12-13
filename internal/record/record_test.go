@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -171,46 +174,36 @@ func (f *faultWriter) Write(p []byte) (int, error) {
 
 func (f *faultWriter) set(mode string) { f.mu.Lock(); f.mode = mode; f.mu.Unlock() }
 
-func TestWriterBoundedAndRecovers(t *testing.T) {
+func TestBoundedFailsFastAndRecovers(t *testing.T) {
 	t.Parallel()
 	fw := &faultWriter{stall: make(chan struct{})}
-	w := NewWriter(fw)
+	w := NewBounded(fw)
 	w.Timeout = 50 * time.Millisecond
-	if err := w.Write(&Record{RequestID: "a"}); err != nil {
-		t.Fatal(err)
-	}
 	fw.set("fail")
-	if err := w.Write(&Record{RequestID: "b"}); err == nil {
+	if _, err := w.Write([]byte("a\n")); err == nil {
 		t.Error("failing write reported success")
 	}
-	if ok, err := w.Healthy(); ok || err == nil {
+	if ok, _ := w.Healthy(); ok {
 		t.Error("healthy after a failed write")
 	}
-	// A half-written line is ended before the next record.
 	fw.set("half")
-	w.Write(&Record{RequestID: "c"})
+	w.Write([]byte("bbbb\n"))
 	fw.set("")
-	if err := w.Write(&Record{RequestID: "d"}); err != nil {
+	if _, err := w.Write([]byte("c\n")); err != nil {
 		t.Fatal(err)
 	}
-	if ok, _ := w.Healthy(); !ok {
-		t.Error("not healthy after recovery")
+	if got := fw.buf.String(); got != "bb\nc\n" {
+		t.Errorf("a torn line is not ended before the next: %q", got)
 	}
-	lines := strings.Split(strings.TrimSpace(fw.buf.String()), "\n")
-	var last map[string]any
-	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil || last["request_id"] != "d" {
-		t.Errorf("record after a torn line is not on its own line: %q", fw.buf.String())
-	}
-	// A stall: each write returns within the timeout, others fail fast.
 	fw.set("stall")
 	start := time.Now()
-	if err := w.Write(&Record{RequestID: "e"}); !errors.Is(err, ErrStalled) {
+	if _, err := w.Write([]byte("d\n")); !errors.Is(err, ErrStalled) {
 		t.Errorf("stalled write: %v", err)
 	}
 	var wg sync.WaitGroup
 	for range 20 {
 		wg.Add(1)
-		go func() { defer wg.Done(); w.Write(&Record{RequestID: "f"}) }()
+		go func() { defer wg.Done(); w.Write([]byte("e\n")) }()
 	}
 	wg.Wait()
 	if el := time.Since(start); el > time.Second {
@@ -222,7 +215,190 @@ func TestWriterBoundedAndRecovers(t *testing.T) {
 	for ok, _ := w.Healthy(); !ok && time.Now().Before(deadline); ok, _ = w.Healthy() {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if err := w.Write(&Record{RequestID: "g"}); err != nil {
+	if _, err := w.Write([]byte("f\n")); err != nil {
 		t.Errorf("after the stall: %v", err)
+	}
+}
+
+// A write that times out goes on after Write returns; it must not read the
+// caller's buffer, which the caller is free to reuse.
+func TestBoundedCopiesCallerBytes(t *testing.T) {
+	t.Parallel()
+	fw := &faultWriter{stall: make(chan struct{}), mode: "stall"}
+	w := NewBounded(fw)
+	w.Timeout = 20 * time.Millisecond
+	buf := []byte("first line\n")
+	if _, err := w.Write(buf); !errors.Is(err, ErrStalled) {
+		t.Fatalf("want a stall, got %v", err)
+	}
+	copy(buf, "OTHER LINE\n")
+	fw.set("")
+	close(fw.stall)
+	deadline := time.Now().Add(2 * time.Second)
+	for ok, _ := w.Healthy(); !ok && time.Now().Before(deadline); ok, _ = w.Healthy() {
+		time.Sleep(5 * time.Millisecond)
+	}
+	fw.mu.Lock()
+	got := fw.buf.String()
+	fw.mu.Unlock()
+	if got != "first line\n" {
+		t.Errorf("written %q, want the bytes as they were when Write was called", got)
+	}
+}
+
+// events collects writer events.
+type events struct {
+	mu sync.Mutex
+	ev []Event
+}
+
+func (e *events) add(ev Event) { e.mu.Lock(); e.ev = append(e.ev, ev); e.mu.Unlock() }
+func (e *events) kinds() []EventKind {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var k []EventKind
+	for _, ev := range e.ev {
+		k = append(k, ev.Kind)
+	}
+	return k
+}
+func (e *events) last() Event { e.mu.Lock(); defer e.mu.Unlock(); return e.ev[len(e.ev)-1] }
+
+func waitHealthy(t *testing.T, w *Writer, within time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for ok, _ := w.Healthy(); !ok; ok, _ = w.Healthy() {
+		if time.Now().After(deadline) {
+			t.Fatalf("not healthy within %v", within)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func ids(t *testing.T, s string) []string {
+	t.Helper()
+	var out []string
+	for _, line := range strings.Split(strings.TrimSpace(s), "\n") {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			continue // a torn line
+		}
+		out = append(out, m["request_id"].(string))
+	}
+	return out
+}
+
+// A stalled destination: records wait in the backlog, Write returns within
+// its timeout, and once the destination takes bytes again the backlog is
+// written in order and the writer is healthy, with no further writes.
+func TestWriterStallThenRecoverWithoutTraffic(t *testing.T) {
+	t.Parallel()
+	fw := &faultWriter{stall: make(chan struct{})}
+	w := NewWriter(fw)
+	w.Timeout = 30 * time.Millisecond
+	var ev events
+	w.Notify(ev.add)
+	w.Write(&Record{RequestID: "r0"})
+	fw.set("stall")
+	start := time.Now()
+	for i := 1; i <= 50; i++ {
+		if err := w.Write(&Record{RequestID: fmt.Sprintf("r%d", i)}); !errors.Is(err, ErrBacklogged) {
+			t.Fatalf("write %d: %v", i, err)
+		}
+	}
+	if el := time.Since(start); el > time.Second {
+		t.Errorf("writes waited %v behind a stall", el)
+	}
+	if ok, _ := w.Healthy(); ok {
+		t.Error("healthy with a backlog")
+	}
+	fw.set("")
+	close(fw.stall)
+	waitHealthy(t, w, 3*time.Second)
+	got := ids(t, fw.buf.String())
+	if len(got) != 51 {
+		t.Fatalf("%d records written, want 51", len(got))
+	}
+	for i, id := range got {
+		if id != fmt.Sprintf("r%d", i) {
+			t.Fatalf("out of order at %d: %v", i, got)
+		}
+	}
+	if k := ev.kinds(); !slices.Equal(k, []EventKind{EventFailing, EventRecovered}) {
+		t.Errorf("events %v", k)
+	}
+	if e := ev.last(); e.Late != 50 || e.Lost != 0 {
+		t.Errorf("recovered event %+v, want 50 late and 0 lost", e)
+	}
+}
+
+// A destination that returns errors (a full disk) is retried on the
+// backoff, and a torn line is ended before the retried record.
+func TestWriterFailThenRecover(t *testing.T) {
+	t.Parallel()
+	fw := &faultWriter{stall: make(chan struct{}), mode: "half"}
+	w := NewWriter(fw)
+	w.backoff = []time.Duration{10 * time.Millisecond}
+	if err := w.Write(&Record{RequestID: "a"}); !errors.Is(err, ErrBacklogged) {
+		t.Fatalf("write: %v", err)
+	}
+	w.Write(&Record{RequestID: "b"})
+	fw.set("fail")
+	time.Sleep(50 * time.Millisecond)
+	fw.set("")
+	waitHealthy(t, w, 2*time.Second)
+	if got := ids(t, fw.buf.String()); !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("records %v in %q", got, fw.buf.String())
+	}
+}
+
+// A backlog that fills drops the rest and counts them.
+func TestWriterBacklogOverflow(t *testing.T) {
+	t.Parallel()
+	fw := &faultWriter{stall: make(chan struct{}), mode: "fail"}
+	w := NewWriter(fw)
+	w.backoff = []time.Duration{time.Hour}
+	var ev events
+	w.Notify(ev.add)
+	dropped := 0
+	for i := range MaxBacklogRecords + 25 {
+		if errors.Is(w.Write(&Record{RequestID: strconv.Itoa(i)}), ErrDropped) {
+			dropped++
+		}
+	}
+	if waiting, lost := w.Backlog(); dropped != 25 || lost != 25 || waiting != MaxBacklogRecords {
+		t.Errorf("dropped %d, lost %d, waiting %d", dropped, lost, waiting)
+	}
+	fw.set("")
+	w.CloseWithin(2 * time.Second)
+	if n := len(ids(t, fw.buf.String())); n != MaxBacklogRecords {
+		t.Errorf("%d written on close, want %d", n, MaxBacklogRecords)
+	}
+	if e := ev.last(); e.Kind != EventRecovered || e.Lost != 25 || e.Late != MaxBacklogRecords {
+		t.Errorf("last event %+v", e)
+	}
+}
+
+// Shutdown with a backlog that cannot be written: one bounded attempt, then
+// an event saying how many are lost.
+func TestWriterCloseWithBacklog(t *testing.T) {
+	t.Parallel()
+	fw := &faultWriter{stall: make(chan struct{}), mode: "fail"}
+	w := NewWriter(fw)
+	var ev events
+	w.Notify(ev.add)
+	for i := range 3 {
+		w.Write(&Record{RequestID: strconv.Itoa(i)})
+	}
+	start := time.Now()
+	w.CloseWithin(100 * time.Millisecond)
+	if el := time.Since(start); el > time.Second {
+		t.Errorf("close took %v", el)
+	}
+	if e := ev.last(); e.Kind != EventClosed || e.Lost != 3 {
+		t.Errorf("last event %+v", e)
+	}
+	if err := w.Write(&Record{RequestID: "late"}); !errors.Is(err, ErrDropped) {
+		t.Errorf("write after close: %v", err)
 	}
 }
