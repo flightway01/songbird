@@ -59,7 +59,7 @@ percentile model time, tokens.
 ran at least `min_tasks` tasks, passed at least `pass_rate` of them with the interval's low end at least
 `lower_bound`, and has a median time within the kind's budget. Otherwise the frontier target. A model that
 passed nothing is never chosen. The evidence says what was measured, for example
-`no local model passed: best was llama at 3 of 20 build tasks (...); using the frontier model`.
+`no local model passed: best was small at 3 of 20 build tasks (...); using the frontier model`.
 
 The table's backend and model names must match names in the gateway's config: the gateway applies a cell
 only when its target is one the matched rule already allows, so a table chooses among allowed targets and

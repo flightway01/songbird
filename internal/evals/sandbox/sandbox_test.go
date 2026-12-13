@@ -167,13 +167,13 @@ func TestSpecChecks(t *testing.T) {
 }
 
 func TestSafeReadPath(t *testing.T) {
-	home := "/Users/someone"
+	home := "/home/someone"
 	for p, want := range map[string]bool{
-		"/Users/someone":            false,
-		"/Users":                    false,
+		"/home/someone":            false,
+		"/home":                     false,
 		"/":                         false,
 		"relative":                  false,
-		"/Users/someone/go/pkg/mod": true,
+		"/home/someone/go/pkg/mod": true,
 		"/opt/tools":                true,
 	} {
 		if got := safeReadPath(p, home); got != want {
