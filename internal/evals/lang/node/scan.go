@@ -258,7 +258,9 @@ func findDecls(src string, toks []tok, strict bool, skip func(string)) []decl {
 		// operator before the keyword makes it part of an expression.
 		t := toks[j-1]
 		if t.k != kPunct {
-			return !(t.k == kIdent && (t.text(src) == "new" || regexAfterWord[t.text(src)]))
+			w := t.text(src)
+			// After export, default or async the statement began earlier.
+			return !(t.k == kIdent && (w == "new" || w == "export" || w == "default" || w == "async" || regexAfterWord[w]))
 		}
 		p := t.text(src)
 		return p == ";" || p == "}" || p == "{" || p == ")" || p == "]"
@@ -355,11 +357,13 @@ func findDecls(src string, toks []tok, strict bool, skip func(string)) []decl {
 		}
 		if is(cl+1, ",") {
 			skip("several bindings in one statement")
+			i = cl
 			continue
 		}
 		closeOff := toks[cl].s
 		if strict && closeOff > 0 && src[closeOff-1] != '\n' {
 			skip("closing brace not at column 0")
+			i = cl
 			continue
 		}
 		out = append(out, decl{

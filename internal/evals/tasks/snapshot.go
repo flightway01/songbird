@@ -55,7 +55,13 @@ func Extract(dir string, src Source, dst string) error {
 	if err := os.MkdirAll(dst, 0o700); err != nil {
 		return err
 	}
-	cmd := exec.Command("git", "-C", dir, "archive", "--format=tar", src.Tree)
+	// From the top of the work tree: inside a subdirectory, git archive
+	// would limit even a tree id to that subdirectory's path.
+	top, err := git(dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command("git", "-C", top, "archive", "--format=tar", src.Tree)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
