@@ -36,7 +36,7 @@ func TestCAIssuesAndPins(t *testing.T) {
 	if cert.Subject.CommonName != "m-0123456789ab" || cert.NotAfter.Sub(now) > 24*time.Hour+time.Second {
 		t.Errorf("cert = %v %v", cert.Subject, cert.NotAfter)
 	}
-	if _, err := ca.IssueClient([]byte("junk"), "m-0123456789ab", time.Hour, now); err == nil {
+	if _, _, err := ca.IssueClient([]byte("junk"), "m-0123456789ab", time.Hour, now); err == nil {
 		t.Error("junk request accepted")
 	}
 
