@@ -1,12 +1,18 @@
 package gateway
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/flightway01/songbird/internal/config"
+	"github.com/flightway01/songbird/internal/record"
 	"github.com/flightway01/songbird/internal/translate"
 )
 
@@ -100,7 +106,8 @@ func TestTranslatedMatrix(t *testing.T) {
 			t.Errorf("adjusted header %q", got)
 		}
 		rec := e.records(1)[0]
-		if rec["relay_mode"] != "translated" || rec["tokens_in"] != float64(10) || rec["tokens_cache_read"] != float64(3) ||
+		// tokens_in is the total input: 10 uncached + 3 read + 2 written.
+		if rec["relay_mode"] != "translated" || rec["tokens_in"] != float64(15) || rec["tokens_cache_read"] != float64(3) ||
 			rec["tokens_cache_write"] != float64(2) || !slices.Equal(anyStrings(rec["adjusted"]), []string{"seed", "temperature", "thinking"}) {
 			t.Errorf("record %v", rec)
 		}
@@ -279,7 +286,7 @@ func TestRefusalPerTarget(t *testing.T) {
 	e := newRelay(t, crossRules, nil)
 	e.oa1.set(jsonReply(200, oaMessage))
 	r := e.do("POST", "/v1/chat/completions", `{"model":"an-then-oa","n":2,"messages":[{"role":"user","content":"hi"}]}`, e.bearer()...)
-	if r.status != 200 || r.header.Get(HeaderBackend) != "oa1" || !strings.Contains(r.header.Get(HeaderReason), "an1/a1 cannot take this request (n)") {
+	if r.status != 200 || r.header.Get(HeaderBackend) != "oa1" || !strings.Contains(r.header.Get(HeaderReason), "an1/a1 cannot take this request (a part of it cannot be translated)") {
 		t.Errorf("fallback past refusal: %d %v", r.status, r.header)
 	}
 	if _, sent := e.oa1.got(); !strings.Contains(string(sent), `"n":2`) {
@@ -358,5 +365,121 @@ func TestTranslateOptionsFromConfig(t *testing.T) {
 	o = translateOptions(config.Backend{Kind: "anthropic", Sampling: "keep", DefaultMaxTokens: 9})
 	if !o.KeepSampling || o.DefaultMaxTokens != 9 || !o.StreamUsage {
 		t.Errorf("%+v", o)
+	}
+}
+
+func TestTokensInIsTotal(t *testing.T) {
+	t.Parallel()
+	n := func(v int64) *int64 { return &v }
+	for _, c := range []struct {
+		kind       string
+		in, cr, cw *int64
+		want       *int64
+	}{
+		{config.KindAnthropic, n(10), n(3), n(2), n(15)},
+		{config.KindAnthropic, n(10), nil, nil, n(10)},
+		{config.KindAnthropic, nil, n(3), nil, nil},
+		{config.KindOpenAI, n(10), n(3), nil, n(10)}, // prompt tokens already include cached
+	} {
+		rec := &record.Record{BackendKind: c.kind}
+		setTokens(rec, c.in, n(1), c.cr, c.cw)
+		if (rec.TokensIn == nil) != (c.want == nil) || (c.want != nil && *rec.TokensIn != *c.want) {
+			t.Errorf("%s: tokens_in %v, want %v", c.kind, rec.TokensIn, c.want)
+		}
+		if rec.CacheRead != c.cr || rec.CacheWrite != c.cw {
+			t.Errorf("%s: cache fields changed", c.kind)
+		}
+	}
+}
+
+// An event that is not JSON breaks a translated stream: error frame in the
+// client's protocol, dropped connection, recorded as broken.
+func TestTranslatedBadEvent(t *testing.T) {
+	t.Parallel()
+	e := newRelay(t, crossRules, nil)
+	e.an1.set(sse("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"model\":\"a1\",\"usage\":{\"input_tokens\":1}}}\n\n",
+		"event: content_block_delta\ndata: {\"type\":\"content_block_del\n\n",
+		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"))
+	r := e.do("POST", "/v1/chat/completions", body(oaBody, "cross", true), e.bearer()...)
+	if !strings.Contains(string(r.body), "not valid JSON") || strings.Contains(string(r.body), "[DONE]") || r.readErr == nil {
+		t.Errorf("bad event: %q (%v)", r.body, r.readErr)
+	}
+	if rec := e.records(1)[0]; rec["error_class"] != errStreamBroken {
+		t.Errorf("record: %v", rec)
+	}
+}
+
+// Image URLs are refused toward own and rented backends by default (a 400
+// naming the field, before the backend is contacted); inline data is fine;
+// a frontier backend takes URLs; the setting can open an own backend.
+func TestImageURLPolicy(t *testing.T) {
+	t.Parallel()
+	urlBody := `{"model":"songbird","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"http://10.0.0.1/admin"}}]}]}`
+	dataBody := `{"model":"songbird","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}]}`
+	e := newRelay(t, nil, nil)
+	r := e.do("POST", "/v1/chat/completions", urlBody, e.bearer()...)
+	if r.status != 400 || !strings.Contains(string(r.body), "messages[0].content[0].image_url.url") || e.oa1.hits.Load()+e.oa2.hits.Load() != 0 {
+		t.Errorf("url to own: %d %s", r.status, r.body)
+	}
+	if r := e.do("POST", "/v1/chat/completions", dataBody, e.bearer()...); r.status != 200 {
+		t.Errorf("inline data: %d %s", r.status, r.body)
+	}
+	e.an1.set(jsonReply(200, anMessage))
+	anURL := `{"model":"claude","max_tokens":5,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"http://10.0.0.1/x"}}]}]}`
+	if r := e.do("POST", "/v1/messages", anURL, e.bearer()...); r.status != 200 {
+		t.Errorf("url to frontier: %d %s", r.status, r.body)
+	}
+	open := newRelay(t, func(c *config.Config) { c.Backends[0].ImageURLs = config.ImageURLsAllow }, nil)
+	if r := open.do("POST", "/v1/chat/completions", urlBody, open.bearer()...); r.status != 200 || open.oa1.hits.Load() != 1 {
+		t.Errorf("url allowed: %d %s", r.status, r.body)
+	}
+}
+
+// Every position a client or a backend controls (field names, block types,
+// tool names and ids, error text) carries a marker made at run time; the
+// marker must reach neither the route record nor the server log.
+func TestMarkerNeverRecorded(t *testing.T) {
+	t.Parallel()
+	b := make([]byte, 6)
+	rand.Read(b)
+	m := "mk" + hex.EncodeToString(b)
+	e := newRelay(t, nil, nil)
+	sub := func(s string) string { return strings.ReplaceAll(s, "MK", m) }
+
+	// OpenAI client to an Anthropic backend; the answer has odd blocks.
+	e.an1.set(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Request-Id", m)
+		io.WriteString(w, sub(`{"id":"MKmsg","type":"message","role":"assistant","model":"MKmodel","content":[{"type":"MKblock"},{"type":"tool_use","id":"MKid","name":"MKname","input":{"MKk":1}}],"stop_reason":"MKstop","usage":{"input_tokens":1,"output_tokens":1}}`))
+	})
+	r := e.do("POST", "/v1/chat/completions", sub(`{"model":"cross","MKtop":1,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"MKtool","parameters":{}}}]}`), e.bearer()...)
+	if r.status != 200 {
+		t.Fatalf("cross: %d %s", r.status, r.body)
+	}
+	// Anthropic client to an OpenAI backend: unknown fields and blocks are
+	// refused or dropped; a streamed answer names tools with the marker.
+	e.do("POST", "/v1/messages", sub(`{"model":"songbird","max_tokens":5,"messages":[{"role":"user","content":[{"type":"MKblock","text":"x"}]}]}`), e.bearer()...)
+	e.do("POST", "/v1/messages", sub(`{"model":"songbird","max_tokens":5,"messages":[{"role":"user","MKkey":1,"content":"x"}]}`), e.bearer()...)
+	e.oa1.set(sse(sub(`data: {"id":"MKid","model":"MKmodel","choices":[{"index":0,"delta":{"MKdelta":1,"tool_calls":[{"index":0,"id":"MKcall","function":{"name":"MKfn","arguments":"{}"}}]},"finish_reason":"MKfinish"}]}`)+"\n\n", "data: [DONE]\n\n"))
+	e.do("POST", "/v1/messages", sub(`{"model":"songbird","max_tokens":5,"stream":true,"MKtop":{"a":1},"messages":[{"role":"user","content":"x"}],"tools":[{"name":"MKtool","input_schema":{},"MKtoolfield":1}]}`), e.bearer()...)
+	// Backend error text and a backend event type.
+	e.oa1.set(jsonReply(500, sub(`{"error":{"message":"MKerr","type":"MKtype"}}`)))
+	e.do("POST", "/v1/chat/completions", `{"model":"strict"}`, e.bearer()...)
+	e.an1.set(sse(sub("event: MKev\ndata: {\"type\":\"MKev\"}\n\n"), "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"))
+	e.do("POST", "/v1/chat/completions", body(oaBody, "cross", true), e.bearer()...)
+
+	recs := e.records(6)
+	if len(recs) != 6 {
+		t.Fatalf("records: %d", len(recs))
+	}
+	if adj := fmt.Sprint(recs[0]["adjusted"]); !strings.Contains(adj, "unknown_field") || !strings.Contains(adj, "unknown_block") {
+		t.Errorf("adjusted should use fixed tokens: %s", adj)
+	}
+	if out := e.recs.String() + e.logs.String(); strings.Contains(out, m) {
+		for _, l := range strings.Split(out, "\n") {
+			if strings.Contains(l, m) {
+				t.Errorf("marker reached output: %s", l)
+			}
+		}
 	}
 }

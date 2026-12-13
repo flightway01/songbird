@@ -61,15 +61,16 @@ func AnthropicToOpenAI(body []byte, model string, o Options) (*Request, error) {
 		case "top_k":
 			adj.add("top_k")
 		case "metadata":
-			if uid, ok := asString(asObjectOr(v)["user_id"]); ok && uid != "" {
-				out["user"] = uid
-			}
+			// Only tunes how the vendor tracks the caller; its user_id may
+			// hold account or session details a local server has no use
+			// for. Dropped and listed.
+			adj.add("metadata")
 		case "thinking":
 			if t, _ := asString(asObjectOr(v)["type"]); t != "disabled" {
 				adj.add("thinking")
 			}
 		case "output_config":
-			if err := outputConfigToOpenAI(v, out, adj); err != nil {
+			if err := outputConfigToOpenAI(v, out, adj, o); err != nil {
 				return nil, err
 			}
 		case "cache_control":
@@ -79,7 +80,10 @@ func AnthropicToOpenAI(body []byte, model string, o Options) (*Request, error) {
 		case "container":
 			return nil, refuse("container", "containers run on the Anthropic side and are not translated")
 		case "context_management":
-			return nil, refuse("context_management", "server-side context editing is not translated")
+			// Server-side context editing only manages how much history the
+			// vendor's server keeps; without it the backend sees the whole
+			// conversation, which changes no meaning. Dropped and listed.
+			adj.add("context_management")
 		default:
 			// service_tier, inference_geo, speed and anything newer.
 			adj.add(k)
@@ -119,7 +123,7 @@ func AnthropicToOpenAI(body []byte, model string, o Options) (*Request, error) {
 	return res, nil
 }
 
-func outputConfigToOpenAI(v any, out map[string]any, adj adjusted) error {
+func outputConfigToOpenAI(v any, out map[string]any, adj adjusted, o Options) error {
 	oc, ok := asObject(v)
 	if !ok {
 		return refuse("output_config", "must be an object")
@@ -127,6 +131,10 @@ func outputConfigToOpenAI(v any, out map[string]any, adj adjusted) error {
 	for k, val := range oc {
 		switch k {
 		case "effort":
+			if o.DropEffort {
+				adj.add("output_config.effort")
+				continue
+			}
 			switch s, _ := asString(val); s {
 			case "low", "medium", "high", "xhigh":
 				out["reasoning_effort"] = s
@@ -274,6 +282,17 @@ func messagesToOpenAI(v any, adj adjusted) ([]any, error) {
 		return nil, refuse("messages", "must be a non-empty array")
 	}
 	var out []any
+	// held keeps a mid-conversation system message that arrives while tool
+	// calls await their results: OpenAI-style servers need the tool
+	// messages right after the call, so it goes after them.
+	var held []any
+	awaiting := func() bool {
+		if len(out) == 0 {
+			return false
+		}
+		last, _ := out[len(out)-1].(map[string]any)
+		return last["role"] == "assistant" && last["tool_calls"] != nil
+	}
 	for i, m := range list {
 		mo, ok := asObject(m)
 		if !ok {
@@ -292,7 +311,14 @@ func messagesToOpenAI(v any, adj adjusted) ([]any, error) {
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, msgs...)
+			n := 0 // tool messages come first
+			for n < len(msgs) && msgs[n].(map[string]any)["role"] == "tool" {
+				n++
+			}
+			out = append(out, msgs[:n]...)
+			out = append(out, held...)
+			out = append(out, msgs[n:]...)
+			held = nil
 		case "assistant":
 			msg, err := assistantToOpenAI(mo["content"], field, adj)
 			if err != nil {
@@ -307,12 +333,16 @@ func messagesToOpenAI(v any, adj adjusted) ([]any, error) {
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, sys...)
+			if awaiting() || len(held) > 0 {
+				held = append(held, sys...)
+			} else {
+				out = append(out, sys...)
+			}
 		default:
 			return nil, refuse(path("messages", i, "role"), "unrecognised role %q", role)
 		}
 	}
-	return out, nil
+	return append(out, held...), nil
 }
 
 // userToOpenAI turns one user turn into tool messages (one per tool result,

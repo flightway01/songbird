@@ -42,6 +42,10 @@ type Options struct {
 	// StreamUsage asks an OpenAI-style backend for a final usage chunk on a
 	// streamed request (stream_options.include_usage).
 	StreamUsage bool
+	// DropEffort drops (and lists) the effort setting instead of sending it
+	// as reasoning_effort, for OpenAI-style servers that reject it on models
+	// without reasoning.
+	DropEffort bool
 }
 
 // Request is a translated request body and what the translation learned.
@@ -87,7 +91,50 @@ type Usage struct {
 // adjusted is a set of dropped field names.
 type adjusted map[string]bool
 
-func (a adjusted) add(name string) { a[name] = true }
+// add notes a dropped part. Only names from Vocabulary are kept; anything
+// else becomes UnknownBlock (a content block type) or UnknownField, so no
+// client or backend text reaches a header or the route record this way.
+func (a adjusted) add(name string) {
+	switch {
+	case Vocabulary[name]:
+		a[name] = true
+	case strings.HasPrefix(name, "content."):
+		a[UnknownBlock] = true
+	default:
+		a[UnknownField] = true
+	}
+}
+
+// Names recorded for dropped parts outside the vocabulary.
+const (
+	UnknownField = "unknown_field"
+	UnknownBlock = "unknown_block"
+)
+
+// Vocabulary is every name an adjusted list may carry: fields of the two
+// protocols the gateway knows it drops. It is fixed at build time.
+var Vocabulary = func() map[string]bool {
+	m := map[string]bool{UnknownField: true, UnknownBlock: true}
+	for _, n := range []string{
+		// OpenAI-style requests
+		"temperature", "top_p", "seed", "frequency_penalty", "presence_penalty", "logit_bias", "store",
+		"metadata", "service_tier", "prediction", "parallel_tool_calls", "reasoning_effort", "verbosity",
+		"prompt_cache_key", "prompt_cache_retention", "safety_identifier", "user", "functions", "function_call",
+		"messages.name", "messages.reasoning_content", "messages.reasoning", "image_url.detail",
+		// Anthropic-style requests
+		"top_k", "thinking", "cache_control", "citations", "inference_geo", "speed", "context_management",
+		"output_config.effort", "output_config.task_budget", "anthropic_beta",
+		"tools.cache_control", "tools.eager_input_streaming", "tools.defer_loading", "tools.input_examples",
+		"tools.allowed_callers", "tools.strict",
+		// answers
+		"reasoning", "content.server_tool_use", "content.web_search_tool_result", "content.web_fetch_tool_result",
+		"content.code_execution_tool_result", "content.mcp_tool_use", "content.mcp_tool_result",
+		"content.container_upload", "content.document",
+	} {
+		m[n] = true
+	}
+	return m
+}()
 
 func (a adjusted) list() []string {
 	if len(a) == 0 {

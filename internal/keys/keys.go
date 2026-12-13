@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/flightway01/songbird/internal/store"
 )
@@ -52,6 +53,7 @@ type Key struct {
 	Name        string    `json:"name"`
 	Team        string    `json:"team"`
 	DefaultRepo string    `json:"default_repo"`
+	RepoLocked  bool      `json:"repo_locked"`
 	Created     time.Time `json:"created"`
 	Expires     time.Time `json:"expires,omitzero"`
 	Revoked     time.Time `json:"revoked,omitzero"`
@@ -71,7 +73,7 @@ func (k Key) Status(now time.Time) string {
 
 // FromStored drops the hash.
 func FromStored(s store.Key) Key {
-	return Key{ID: s.ID, Name: s.Name, Team: s.Team, DefaultRepo: s.DefaultRepo,
+	return Key{ID: s.ID, Name: s.Name, Team: s.Team, DefaultRepo: s.DefaultRepo, RepoLocked: s.RepoLocked,
 		Created: s.Created, Expires: s.Expires, Revoked: s.Revoked, LastUsed: s.LastUsed}
 }
 
@@ -128,6 +130,8 @@ type CreateParams struct {
 	Name        string
 	Team        string
 	DefaultRepo string
+	// RepoLocked refuses requests that name a repo other than DefaultRepo.
+	RepoLocked bool
 	// TTL is how long the key lives; 0 means it never expires.
 	TTL time.Duration
 }
@@ -138,6 +142,14 @@ func Create(ctx context.Context, s store.Store, p CreateParams, now time.Time) (
 	if strings.TrimSpace(p.Name) == "" {
 		return "", Key{}, errors.New("a key needs a name")
 	}
+	for _, f := range []struct{ what, v string }{{"name", p.Name}, {"team", p.Team}, {"repo", p.DefaultRepo}} {
+		if err := checkLabel(f.what, f.v); err != nil {
+			return "", Key{}, err
+		}
+	}
+	if p.RepoLocked && p.DefaultRepo == "" {
+		return "", Key{}, errors.New("a repo-locked key needs a repo")
+	}
 	if p.TTL < 0 {
 		return "", Key{}, errors.New("expiry must not be negative")
 	}
@@ -145,7 +157,7 @@ func Create(ctx context.Context, s store.Store, p CreateParams, now time.Time) (
 	for range 5 {
 		id, secret := newID(), newSecret()
 		rec := store.Key{ID: id, SecretHash: HashSecret(secret), Name: p.Name, Team: p.Team,
-			DefaultRepo: p.DefaultRepo, Created: now}
+			DefaultRepo: p.DefaultRepo, RepoLocked: p.RepoLocked, Created: now}
 		if p.TTL > 0 {
 			rec.Expires = now.Add(p.TTL)
 		}
@@ -179,4 +191,21 @@ func ParseTTL(s string) (time.Duration, error) {
 		return 0, fmt.Errorf("invalid expiry %q: use a form such as 90d, 12h or 30m, or never", s)
 	}
 	return d, nil
+}
+
+// MaxLabel is the longest name, team or repo a key may carry.
+const MaxLabel = 64
+
+// checkLabel keeps key labels to printable text, so they are safe to show
+// in a terminal and in logs.
+func checkLabel(what, v string) error {
+	if len(v) > MaxLabel {
+		return fmt.Errorf("the key's %s must be at most %d characters", what, MaxLabel)
+	}
+	for _, r := range v {
+		if !unicode.IsPrint(r) {
+			return fmt.Errorf("the key's %s must be printable text (no control or formatting characters)", what)
+		}
+	}
+	return nil
 }

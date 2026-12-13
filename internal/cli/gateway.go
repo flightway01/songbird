@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -139,12 +140,13 @@ func runKeys(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	cfgPath := fs.String("config", "", "config file, for its data_dir")
 	dataDir := fs.String("data-dir", "", "data directory (instead of --config)")
 	var name, team, repo, expires *string
-	var asJSON *bool
+	var asJSON, repoLocked *bool
 	switch sub {
 	case "create":
 		name = fs.String("name", "", "what the key is for (required)")
 		team = fs.String("team", "", "team the key belongs to")
 		repo = fs.String("repo", "", "default repository hint")
+		repoLocked = fs.Bool("repo-locked", false, "refuse requests that name a repo other than --repo")
 		expires = fs.String("expires", "", "lifetime such as 90d, 12h or never (default never)")
 	case "list":
 		asJSON = fs.Bool("json", false, "print as JSON")
@@ -186,7 +188,7 @@ func runKeys(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	switch sub {
 	case "create":
-		return keysCreate(ctx, st, *name, *team, *repo, *expires, stdout, stderr)
+		return keysCreate(ctx, st, keys.CreateParams{Name: *name, Team: *team, DefaultRepo: *repo, RepoLocked: *repoLocked}, *expires, stdout, stderr)
 	case "list":
 		return keysList(ctx, st, *asJSON, stdout, stderr)
 	default:
@@ -194,8 +196,8 @@ func runKeys(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-func keysCreate(ctx context.Context, st store.Store, name, team, repo, expires string, stdout, stderr io.Writer) int {
-	if strings.TrimSpace(name) == "" {
+func keysCreate(ctx context.Context, st store.Store, p keys.CreateParams, expires string, stdout, stderr io.Writer) int {
+	if strings.TrimSpace(p.Name) == "" {
 		fmt.Fprintln(stderr, "songbird keys create: --name is required")
 		return ExitUsage
 	}
@@ -204,7 +206,8 @@ func keysCreate(ctx context.Context, st store.Store, name, team, repo, expires s
 		fmt.Fprintf(stderr, "songbird keys create: %v\n", err)
 		return ExitUsage
 	}
-	full, k, err := keys.Create(ctx, st, keys.CreateParams{Name: name, Team: team, DefaultRepo: repo, TTL: ttl}, time.Now())
+	p.TTL = ttl
+	full, k, err := keys.Create(ctx, st, p, time.Now())
 	if err != nil {
 		fmt.Fprintf(stderr, "songbird keys create: %v\n", err)
 		return ExitError
@@ -215,7 +218,7 @@ func keysCreate(ctx context.Context, st store.Store, name, team, repo, expires s
 	if !k.Expires.IsZero() {
 		exp = "expires " + k.Expires.Format(time.RFC3339)
 	}
-	fmt.Fprintf(stderr, "created key %s (%s, %s); it is shown only once\n", k.ID, name, exp)
+	fmt.Fprintf(stderr, "created key %s (%s, %s); it is shown only once\n", k.ID, strconv.Quote(p.Name), exp)
 	return ExitOK
 }
 
@@ -251,16 +254,25 @@ func keysList(ctx context.Context, st store.Store, asJSON bool, stdout, stderr i
 		}
 		return t.Format(time.RFC3339)
 	}
+	// Labels are checked at creation, but rows written by older versions are
+	// shown quoted if they hold anything a terminal might act on.
 	dash := func(s string) string {
 		if s == "" {
 			return "-"
+		}
+		if q := strconv.Quote(s); q[1:len(q)-1] != s || strings.ContainsAny(s, " \t") {
+			return q
 		}
 		return s
 	}
 	tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tNAME\tTEAM\tREPO\tSTATUS\tCREATED\tEXPIRES\tLAST USED")
 	for _, e := range list {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", e.ID, e.Name, dash(e.Team), dash(e.DefaultRepo), e.Status,
+		repo := dash(e.DefaultRepo)
+		if e.RepoLocked {
+			repo += " (locked)"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", e.ID, dash(e.Name), dash(e.Team), repo, e.Status,
 			ts(e.Created), ts(e.Expires), ts(e.LastUsed))
 	}
 	tw.Flush()

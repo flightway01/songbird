@@ -65,11 +65,11 @@
     "stream_options": {
       "include_usage": true
     },
-    "temperature": 0.5,
-    "user": "u-42"
+    "temperature": 0.5
   },
   "adjusted": [
     "cache_control",
+    "metadata",
     "top_k"
   ]
 }

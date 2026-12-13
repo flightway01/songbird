@@ -589,3 +589,105 @@ func TestRequestIDsUnique(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestAuthThrottle(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, func(c *config.Config) { c.Limits.AuthFailuresPerMinute = 3 }, Handlers{})
+	// Good keys take no tokens.
+	for i := range 5 {
+		if r := h.do("GET", "/v1/models", "", h.bearer()...); r.status != 200 {
+			t.Fatalf("good %d: %d", i, r.status)
+		}
+	}
+	for i := range 3 {
+		if r := h.do("GET", "/v1/models", "", "Authorization", "Bearer nope"); r.status != 401 {
+			t.Fatalf("bad %d: %d", i, r.status)
+		}
+	}
+	// The address has no failures left: even a good key is refused, in the
+	// endpoint's protocol, with retry-after.
+	r := h.do("POST", "/v1/messages", "{}", h.bearer()...)
+	if r.status != 429 || r.header.Get("Retry-After") == "" || r.json(t)["error"].(map[string]any)["type"] != "rate_limit_error" {
+		t.Errorf("throttled: %d %v %s", r.status, r.header, r.body)
+	}
+	if rec := h.records(9)[8]; rec["error_class"] != "auth_throttled" || rec["status"] != float64(429) {
+		t.Errorf("record: %v", rec)
+	}
+	// Off: never throttled.
+	off := newHarness(t, func(c *config.Config) { c.Limits.AuthFailuresPerMinute = 0 }, Handlers{})
+	for i := range 40 {
+		if r := off.do("GET", "/v1/models", ""); r.status != 401 {
+			t.Fatalf("off %d: %d", i, r.status)
+		}
+	}
+}
+
+func TestAuthThrottleUnit(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(0, 0)
+	a := newAuthThrottle(60, func() time.Time { return now })
+	for range 60 {
+		a.fail("1.2.3.4")
+	}
+	if b, wait := a.blocked("1.2.3.4"); !b || wait <= 0 || wait > time.Second {
+		t.Errorf("after burst: %v %v", b, wait)
+	}
+	if b, _ := a.blocked("5.6.7.8"); b {
+		t.Error("other address blocked")
+	}
+	now = now.Add(time.Second)
+	if b, _ := a.blocked("1.2.3.4"); b {
+		t.Error("not refilled after a second")
+	}
+	// Bounded: a flood of new addresses never grows past max.
+	a.max = 100
+	for i := range 1000 {
+		a.fail(fmt.Sprintf("10.0.%d.%d", i/256, i%256))
+		if a.size() > a.max {
+			t.Fatalf("size %d over max", a.size())
+		}
+	}
+	if newAuthThrottle(0, time.Now) != nil {
+		t.Error("0 should turn the throttle off")
+	}
+	var off *authThrottle
+	off.fail("x")
+	if b, _ := off.blocked("x"); b {
+		t.Error("nil throttle blocked")
+	}
+	for in, want := range map[string]string{
+		"127.0.0.1:5000":          "127.0.0.1",
+		"[2001:db8:1:2:3::9]:443": "2001:db8:1:2::/64",
+		"[::ffff:10.0.0.1]:80":    "10.0.0.1",
+		"weird":                   "weird",
+	} {
+		if got := remoteKey(in); got != want {
+			t.Errorf("remoteKey(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestHelloProbeAndUnknownPaths(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, nil, Handlers{})
+	for _, m := range []string{"HEAD", "GET"} {
+		if r := h.do(m, "/api/hello", ""); r.status != 200 || len(r.body) != 0 {
+			t.Errorf("%s /api/hello: %d %q", m, r.status, r.body)
+		}
+	}
+	if r := h.do("POST", "/api/hello", ""); r.status != 405 {
+		t.Errorf("POST /api/hello: %d", r.status)
+	}
+	h.do("GET", "/v1/responses?secret=1", "")
+	h.do("GET", "/v1/"+strings.Repeat("x", 300), "")
+	recs := h.records(2) // /api/hello is never recorded, like the health probes
+	if len(recs) != 2 || recs[0]["endpoint"] != "other" || recs[0]["path"] != "/v1/responses" {
+		t.Fatalf("unknown path records: %v", recs)
+	}
+	if p, _ := recs[1]["path"].(string); len(p) != 128 {
+		t.Errorf("long path not clipped: %d", len(p))
+	}
+	if strings.Contains(h.recs.String()+h.logs.String(), "secret=1") {
+		t.Error("query string recorded")
+	}
+}

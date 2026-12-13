@@ -405,3 +405,98 @@ backends:
 		"backends[1].default_max_tokens: must be positive",
 	)
 }
+
+func TestModelPatterns(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		pattern, name string
+		want          bool
+	}{
+		{"*", "anything", true},
+		{"*", "", true},
+		{"claude-*", "claude-x", true},
+		{"claude-*", "claude-", true},
+		{"claude-*", "my-claude-x", false},
+		{"*-mini", "gpt-mini", true},
+		{"*-mini", "gpt-mini-2", false},
+		{"a*b*c", "aXbYc", true},
+		{"a*b*c", "abc", true},
+		{"a*b*c", "acb", false},
+		{"ab*ba", "aba", false},
+		{"exact", "exact", true},
+		{"exact", "exactly", false},
+	} {
+		if got := MatchModel(c.pattern, c.name); got != c.want {
+			t.Errorf("MatchModel(%q, %q) = %v", c.pattern, c.name, got)
+		}
+	}
+	got := errorsOf(t, `
+backends:
+  - {id: a, kind: openai, base_url: "http://127.0.0.1/v1", where: own, models: [m]}
+routing:
+  rules:
+    - {name: ok, match: {model: "gpt-*"}, targets: [{backend: a, model: m}]}
+    - {name: slash, match: {model: "a/*"}, targets: [{backend: a, model: m}]}
+    - {name: q, match: {model: "gpt-?*"}, targets: [{backend: a, model: m}]}
+    - {name: sp, match: {model: "gpt *"}, targets: [{backend: a, model: m}]}
+`)
+	wantAll(t, got,
+		`routing.rules[1].match.model: a pattern must not contain '/'`,
+		`routing.rules[2].match.model: only '*' is special in a pattern`,
+		`routing.rules[3].match.model: must not contain spaces or control characters`,
+	)
+	if strings.Contains(strings.Join(got, "\n"), "rules[0]") {
+		t.Errorf("valid pattern rejected: %s", got)
+	}
+}
+
+func TestImageURLsAndCacheCap(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(writeFile(t, `
+backends:
+  - {id: own, kind: openai, base_url: "http://127.0.0.1/v1", where: own, models: [m]}
+  - {id: rent, kind: openai, base_url: "https://rented.example/v1", where: rented, models: [m]}
+  - {id: fr, kind: anthropic, base_url: "https://example.com", where: frontier, models: [a]}
+  - {id: open, kind: openai, base_url: "http://127.0.0.1/v1", where: own, models: [m], image_urls: allow}
+`), noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"own": ImageURLsRefuse, "rent": ImageURLsRefuse, "fr": ImageURLsAllow, "open": ImageURLsAllow} {
+		if b, _ := cfg.Backend(id); b.ImageURLs != want {
+			t.Errorf("%s: image_urls %q, want %q", id, b.ImageURLs, want)
+		}
+	}
+	got := errorsOf(t, `
+limits: {key_cache_ttl: 2m}
+backends:
+  - {id: a, kind: openai, base_url: "http://127.0.0.1/v1", where: own, models: [m], image_urls: sometimes}
+`)
+	wantAll(t, got,
+		"limits.key_cache_ttl: must be at most 1m",
+		`backends[0].image_urls: must be allow or refuse, got "sometimes"`,
+	)
+}
+
+func TestReasoningEffortSetting(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(writeFile(t, `
+backends:
+  - {id: own, kind: openai, base_url: "http://127.0.0.1/v1", where: own, models: [m]}
+  - {id: rent, kind: openai, base_url: "https://rented.example/v1", where: rented, models: [m]}
+  - {id: an, kind: anthropic, base_url: "https://example.com", where: frontier, models: [a]}
+`), noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"own": EffortDrop, "rent": EffortSend, "an": ""} {
+		if b, _ := cfg.Backend(id); b.ReasoningEffort != want {
+			t.Errorf("%s: %q, want %q", id, b.ReasoningEffort, want)
+		}
+	}
+	wantAll(t, errorsOf(t, `
+backends:
+  - {id: a, kind: openai, base_url: "http://127.0.0.1/v1", where: own, models: [m], reasoning_effort: maybe}
+  - {id: b, kind: anthropic, base_url: "http://127.0.0.1", where: own, models: [m], reasoning_effort: send}
+`), `backends[0].reasoning_effort: must be send or drop, got "maybe"`, "backends[1].reasoning_effort: only applies to openai backends")
+}

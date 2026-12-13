@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"runtime"
 	"strings"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"github.com/flightway01/songbird/internal/config"
+	"github.com/flightway01/songbird/internal/keys"
+	"github.com/flightway01/songbird/internal/record"
 )
 
 func TestRelayByteFidelity(t *testing.T) {
@@ -175,8 +178,10 @@ func TestStreamIdleTimeoutAndBreak(t *testing.T) {
 	})
 	start := time.Now()
 	r := e.do("POST", "/v1/chat/completions", `{"model":"songbird","stream":true}`, e.bearer()...)
-	if string(r.body) != "data: 1\n\n" || time.Since(start) > 2*time.Second {
-		t.Errorf("idle: %q after %v", r.body, time.Since(start))
+	// The client gets an error event in its protocol, then a dropped
+	// connection rather than a clean end.
+	if !strings.HasPrefix(string(r.body), "data: 1\n\ndata: {\"error\":") || r.readErr == nil || time.Since(start) > 2*time.Second {
+		t.Errorf("idle: %q (%v) after %v", r.body, r.readErr, time.Since(start))
 	}
 	rec := e.records(1)[0]
 	if rec["error_class"] != errStreamIdle || rec["status"] != float64(200) {
@@ -195,8 +200,8 @@ func TestStreamIdleTimeoutAndBreak(t *testing.T) {
 	})
 	before := e.oa2.hits.Load()
 	r = e.do("POST", "/v1/chat/completions", `{"model":"songbird","stream":true}`, e.bearer()...)
-	if !strings.HasPrefix(string(r.body), "data: partial") || e.oa2.hits.Load() != before {
-		t.Errorf("broken stream: %q, oa2 hits %d", r.body, e.oa2.hits.Load()-before)
+	if !strings.HasPrefix(string(r.body), "data: partial") || !strings.Contains(string(r.body), "broke off") || r.readErr == nil || e.oa2.hits.Load() != before {
+		t.Errorf("broken stream: %q (%v), oa2 hits %d", r.body, r.readErr, e.oa2.hits.Load()-before)
 	}
 	if rec := e.records(2)[1]; rec["error_class"] != errStreamBroken {
 		t.Errorf("broken record: %v", rec)
@@ -288,7 +293,7 @@ func TestFallbackMatrix(t *testing.T) {
 		{"500 allowed", false, jsonReply(500, `{}`), "songbird", 200, true, "oa1/m1 answered 500"},
 		{"503 none", false, jsonReply(503, `{}`), "strict", 503, false, "oa1 only"},
 		{"400 never", false, jsonReply(400, `{"error":"bad"}`), "songbird", 400, false, "local first"},
-		{"401 never", false, jsonReply(401, `{"error":"no"}`), "songbird", 401, false, "local first"},
+		{"401 never", false, jsonReply(401, `{"error":"no"}`), "songbird", 502, false, "local first"},
 		{"404 never", false, jsonReply(404, `{"error":"no"}`), "songbird", 404, false, "local first"},
 		{"200 refusal passes", false, jsonReply(200, `{"refusal":"no"}`), "songbird", 200, false, "local first"},
 	}
@@ -483,8 +488,16 @@ func TestLoadConcurrentStreams(t *testing.T) {
 	inflight, maxInflight := map[string]int{}, map[string]int{}
 	e.oa1.set(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		var b struct{ User string }
+		// The key travels as user (OpenAI-style client) or, translated, as
+		// the message text (metadata is not sent to OpenAI-style backends).
+		var b struct {
+			User     string
+			Messages []struct{ Content any }
+		}
 		json.Unmarshal(body, &b)
+		if b.User == "" && len(b.Messages) > 0 {
+			b.User, _ = b.Messages[0].Content.(string)
+		}
 		mu.Lock()
 		inflight[b.User]++
 		maxInflight[b.User] = max(maxInflight[b.User], inflight[b.User])
@@ -524,7 +537,7 @@ func TestLoadConcurrentStreams(t *testing.T) {
 			path, body := "/v1/chat/completions", fmt.Sprintf(`{"model":"songbird","stream":true,"user":"u%d"}`, i%10)
 			if i%2 == 1 {
 				path = "/v1/messages"
-				body = fmt.Sprintf(`{"model":"songbird","stream":true,"max_tokens":10,"metadata":{"user_id":"u%d"},"messages":[{"role":"user","content":"hi"}]}`, i%10)
+				body = fmt.Sprintf(`{"model":"songbird","stream":true,"max_tokens":10,"metadata":{"user_id":"x"},"messages":[{"role":"user","content":"u%d"}]}`, i%10)
 			}
 			req, _ := http.NewRequest("POST", e.ts.URL+path, strings.NewReader(body))
 			req.Header.Set("Authorization", "Bearer "+key)
@@ -589,4 +602,169 @@ func joinTextDeltas(b []byte) string {
 		}
 	}
 	return `"text":"` + text.String() + `"`
+}
+
+func TestRepoLockedKey(t *testing.T) {
+	t.Parallel()
+	e := newRelay(t, nil, nil)
+	full, _, err := keys.Create(context.Background(), e.store, keys.CreateParams{Name: "locked", DefaultRepo: "repo-a", RepoLocked: true}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := []string{"Authorization", "Bearer " + full}
+	// Its own repo, named or not, is fine.
+	for _, hdr := range [][]string{auth, append(append([]string{}, auth...), HeaderRepo, "repo-a")} {
+		if r := e.do("POST", "/v1/chat/completions", `{"model":"songbird"}`, hdr...); r.status != 200 {
+			t.Errorf("own repo: %d %s", r.status, r.body)
+		}
+	}
+	// Another repo is refused with 403 in each protocol.
+	r := e.do("POST", "/v1/chat/completions", `{"model":"songbird"}`, append(append([]string{}, auth...), HeaderRepo, "payments-api")...)
+	if r.status != 403 || r.json(t)["error"].(map[string]any)["message"] == nil {
+		t.Errorf("openai other repo: %d %s", r.status, r.body)
+	}
+	r = e.do("POST", "/v1/messages", `{"model":"songbird","max_tokens":5,"messages":[{"role":"user","content":"x"}]}`, append(append([]string{}, auth...), HeaderRepo, "payments-api")...)
+	if r.status != 403 || r.json(t)["type"] != "error" {
+		t.Errorf("anthropic other repo: %d %s", r.status, r.body)
+	}
+	recs := e.records(4)
+	if recs[3]["error_class"] != "repo_locked" || recs[3]["repo"] != "repo-a" {
+		t.Errorf("record: %v", recs[3])
+	}
+	// An unlocked key may name any repo.
+	if r := e.do("POST", "/v1/chat/completions", `{"model":"songbird"}`, append(e.bearer(), HeaderRepo, "payments-api")...); r.status != 200 {
+		t.Errorf("unlocked: %d", r.status)
+	}
+}
+
+// Backend errors: a 401 or 403 never reaches the client with the backend's
+// text; other errors pass only in the backend kind's documented shape; the
+// response is always JSON with nosniff.
+func TestBackendErrorBodies(t *testing.T) {
+	t.Parallel()
+	e := newRelay(t, nil, nil)
+	const leak = "sk-partial-1234 at 10.1.2.3"
+	cases := []struct {
+		status        int
+		ctype, body   string
+		wantStatus    int
+		passed, class string
+	}{
+		{401, "text/plain", "invalid key " + leak, 502, "", "backend_auth_refused"},
+		{403, "application/json", `{"error":{"message":"` + leak + `"}}`, 502, "", "backend_auth_refused"},
+		{400, "text/html", "<h1>" + leak + "</h1>", 400, "", "backend_error"},
+		{404, "application/json", `{"error":"` + leak + `"}`, 404, "", "backend_error"},
+		{422, "application/problem+json", `{"error":{"message":"field x is wrong","type":"invalid_request_error"}}`, 422, "field x is wrong", "backend_error"},
+	}
+	for i, c := range cases {
+		e.oa1.set(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", c.ctype)
+			w.WriteHeader(c.status)
+			io.WriteString(w, c.body)
+		})
+		r := e.do("POST", "/v1/chat/completions", `{"model":"songbird"}`, e.bearer()...)
+		if r.status != c.wantStatus || strings.Contains(string(r.body), leak) {
+			t.Errorf("case %d: %d %s", i, r.status, r.body)
+		}
+		if c.passed != "" && !strings.Contains(string(r.body), c.passed) {
+			t.Errorf("case %d: well-shaped error not passed: %s", i, r.body)
+		}
+		if r.header.Get("Content-Type") != "application/json" || r.header.Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("case %d: headers %v", i, r.header)
+		}
+		if m := r.json(t); m["error"] == nil {
+			t.Errorf("case %d: not OpenAI-shaped: %s", i, r.body)
+		}
+		if rec := e.records(i + 1)[i]; rec["error_class"] != c.class {
+			t.Errorf("case %d: class %v", i, rec["error_class"])
+		}
+	}
+	if strings.Contains(e.logs.String()+e.recs.String(), leak) {
+		t.Error("backend error text reached the log or record")
+	}
+}
+
+// A stream that breaks after its headers is a backend failure: two of them
+// rest the backend (backend_failures: 2), so the next request falls back.
+// Before, the backend was marked healthy when headers arrived, so it never
+// rested.
+func TestBrokenStreamsRestBackend(t *testing.T) {
+	t.Parallel()
+	e := newRelay(t, nil, nil)
+	e.oa1.set(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Write([]byte("data: partial\n\n"))
+		http.NewResponseController(w).Flush()
+		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			conn.Close()
+		}
+	})
+	for range 2 {
+		e.do("POST", "/v1/chat/completions", `{"model":"songbird","stream":true}`, e.bearer()...)
+	}
+	r := e.do("POST", "/v1/chat/completions", `{"model":"songbird"}`, e.bearer()...)
+	if r.header.Get(HeaderBackend) != "oa2" {
+		t.Errorf("after two broken streams the request went to %q: %s", r.header.Get(HeaderBackend), r.header.Get(HeaderReason))
+	}
+}
+
+// Passthrough to an Anthropic-style client: the error event carries an
+// event: line, the connection is dropped, and the record is written.
+func TestPassthroughBreakAnthropic(t *testing.T) {
+	t.Parallel()
+	e := newRelay(t, nil, nil)
+	e.an1.set(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Write([]byte("event: message_start\ndata: {\"type\":\"message_start\"}\n\n"))
+		http.NewResponseController(w).Flush()
+		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			conn.Close()
+		}
+	})
+	r := e.do("POST", "/v1/messages", `{"model":"claude","stream":true,"max_tokens":5,"messages":[{"role":"user","content":"x"}]}`, e.bearer()...)
+	if !strings.Contains(string(r.body), "event: error\ndata: {\"type\":\"error\"") || r.readErr == nil {
+		t.Errorf("anthropic break: %q (%v)", r.body, r.readErr)
+	}
+	if rec := e.records(1)[0]; rec["error_class"] != errStreamBroken {
+		t.Errorf("record: %v", rec)
+	}
+}
+
+// A client that stops reading is cut off after the stream-idle time, its
+// slot is released, and the record says the client stalled, not the
+// backend.
+func TestStalledClientCutOff(t *testing.T) {
+	t.Parallel()
+	e := newRelay(t, func(c *config.Config) {
+		c.Timeouts.StreamIdle = config.Duration(300 * time.Millisecond)
+		c.Limits.MaxConcurrentPerKey = 1
+	}, nil)
+	chunk := []byte("data: " + strings.Repeat("x", 64<<10) + "\n\n")
+	e.oa1.set(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		rc := http.NewResponseController(w)
+		for r.Context().Err() == nil {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+			rc.Flush()
+		}
+	})
+	conn, err := net.Dial("tcp", strings.TrimPrefix(e.ts.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	body := `{"model":"songbird","stream":true}`
+	fmt.Fprintf(conn, "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", e.key, len(body), body)
+	// Never read. The record appears once the gateway gives up on us.
+	rec := e.records(1)
+	if len(rec) != 1 || rec[0]["error_class"] != record.ErrClientStalled {
+		t.Fatalf("stalled record: %v", rec)
+	}
+	// The slot is free again.
+	e.oa1.set(jsonReply(200, `{"id":"r"}`))
+	if r := e.do("POST", "/v1/chat/completions", `{"model":"songbird"}`, e.bearer()...); r.status != 200 {
+		t.Errorf("slot not released: %d", r.status)
+	}
 }

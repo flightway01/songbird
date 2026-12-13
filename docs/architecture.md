@@ -67,6 +67,8 @@ All server-side parts ship in one Go binary, `songbird`, with a subcommand per r
 2. **Authenticate.** An API key in `Authorization: Bearer` or `x-api-key`. Everything except the two health endpoints needs one.
 3. **Read the request.** Which protocol, which model name was asked for, streaming or not, and two optional
    hints: `x-songbird-repo` and `x-songbird-task` (`build`, `verify` or `research`). A key can carry a default repo.
+   Both hints are claims by the client and are untrusted, except that a key created with `--repo-locked` may
+   not name any repo but its own (another is refused with 403).
 4. **Decide.** The router returns a decision: an ordered list of targets (backend + model), the rule that
    matched, and a reason in plain words.
 5. **Relay.** Same protocol on both sides: pass the request through, changing only the model name. Different
@@ -91,7 +93,7 @@ The model name a client sends selects behaviour:
 | Name | Meaning |
 |---|---|
 | `songbird` | Let the router decide |
-| `<backend>/<model>` | Address a backend directly, if the policy allows it for this key |
+| `<backend>/<model>` | Address a backend directly, if `routing.allow_direct` is on (one switch for the whole gateway, not per key) |
 | anything else | Matched against route rules; no match is an error, not a guess |
 
 ### Response headers
@@ -133,8 +135,16 @@ Each part of a request is translated, adjusted or refused:
 - **Adjusted** means dropped and listed in `x-songbird-adjusted` and the route record, never silently: for
   example sampling settings an Anthropic-style backend's API version rejects (a per-backend `sampling`
   switch), `top_k` and cache markers toward OpenAI-style backends, reasoning blocks in the history, and
-  reasoning text in an answer (no reasoning block is invented). Parts dropped from an answer after a stream
-  has started can no longer go in a header; they are in the route record.
+  reasoning text in an answer (no reasoning block is invented). The rule: a part is adjusted when it only tunes
+  how the vendor's server manages the conversation (`context_management`, cache markers and their scope,
+  `metadata`, thinking settings and display, `anthropic-beta` flags), and refused only when dropping it would
+  change what the answer means or leave the client waiting for something that cannot come. Effort becomes
+  `reasoning_effort` unless the backend's `reasoning_effort: drop` (the default for `where: own`, since some
+  local servers refuse it for models that do not reason). A mid-conversation system message that arrives
+  while tool calls await their results is placed after those results. Parts dropped from an answer after a stream
+  has started can no longer go in a header; they are in the route record. The names listed come from a fixed
+  vocabulary built into the gateway; a part it does not know is listed as `unknown_field` or `unknown_block`,
+  so no text chosen by a client or a backend reaches the header or the record this way.
 - **Refused** is a 400 in the client's protocol naming the field, before that backend is contacted: more
   than one choice, log probabilities, audio, server-side tools, MCP servers, documents and files, JSON mode
   without a schema, and any content block or message type the gateway does not recognise. A refusal is per
@@ -143,8 +153,25 @@ Each part of a request is translated, adjusted or refused:
 Two protocol gaps are bridged rather than refused. An Anthropic-style backend requires an output limit, so
 an OpenAI-style request without one gets the backend's `default_max_tokens`. OpenAI-style tool messages
 have no error flag, so an Anthropic-style `is_error` result travels as content starting `[tool error] `,
-and that prefix is read back as the flag on the way in. A backend error, whole or mid-stream, reaches the
+and that prefix is read back as the flag on the way in. An OpenAI-style backend may interleave the arguments
+of parallel tool calls, while an Anthropic-style client needs each call as one block; the gateway streams one
+call at a time and holds the others (up to a bounded buffer) until the open call's arguments are complete,
+then sends them in order. Going over the buffer is an error. A backend error, whole or mid-stream, reaches the
 client with its status and message in the client's protocol.
+
+Images given by URL are refused toward backends with `where: own` or `rented` unless the backend's
+`image_urls` is `allow` (the default only for `frontier`), because the backend would fetch any address a
+client names, inside the network included. The refusal is a 400 naming the field; inline image data is
+always allowed.
+
+A backend's 401 or 403 is about the gateway's own credential: the client gets a 502 made by the gateway,
+with no backend text, and the server log gets the status. Any other backend error reaches the client only if
+its body has the backend kind's documented JSON error shape; otherwise the gateway makes an error with the
+same status. Error responses are always JSON with `x-content-type-options: nosniff`. A stream that breaks or
+goes quiet after it has started ends with an error event in the client's protocol and then a dropped
+connection, so the client cannot mistake half an answer for a whole one; a backend event that is not JSON
+counts as a break. A stream counts as a success for the backend's health only when it completes. A client
+that stops reading is cut off after the stream-idle time (recorded as `client_stalled`) and its slot freed.
 
 The client's key is never sent to a backend. A backend's credential is never sent to a client. Hop-by-hop
 headers are dropped and only a short allow-list of headers is forwarded.
@@ -153,12 +180,23 @@ headers are dropped and only a short allow-list of headers is forwarded.
 
 Evals do not exist yet, so Phase 1 routes by written policy:
 
-- **Rules**, tried in order. A rule matches on any of: model name, key or team, repo hint, task hint. It names
-  an ordered list of targets and whether fallback is allowed.
+- **Rules**, tried in order; the first match wins. A rule matches on any of: model name, the key's team, repo
+  hint, task hint. It names an ordered list of targets and whether fallback is allowed. The model name may be
+  a pattern in which `*` matches any run of characters, anchored to the whole name (`claude-*`, `gpt-*`, `*`).
+  Patterns are checked at startup: `*` is the only special character and a pattern may not contain `/`. An
+  exact name wins over a pattern only by coming first in the list.
 - **A routing table**, optional: a file mapping repo and task kind to a target with its evidence. Phase 3
   produces it. Until then the prototype's table can be converted and loaded, which is enough to demonstrate
-  routing on real scores. The table applies only when the client asked for `songbird`; a model the client
-  named itself is never swapped.
+  routing on real scores. Rules say what is allowed; the table chooses among it. A cell applies only if its
+  target is one of the matched rule's targets: it then goes first, and the rule's other targets follow only if
+  the rule allows fallback. A cell naming a target outside the rule is ignored, and the reason says so. The
+  table applies when the client asked for `songbird` or the rule matched the
+  model name by pattern (a tool that sends its own model name has not chosen a backend). A name matched
+  exactly by a rule, and the direct form `<backend>/<model>`, are what the client named and are never
+  swapped.
+- **Repo and task are hints, not boundaries.** A client can send any `x-songbird-repo` and `x-songbird-task`.
+  A rule meant as a boundary (this group may only reach these backends) should match on team, which comes
+  from the key, or the keys involved should be repo-locked.
 - **A default rule.** If nothing matches and there is no default, the request is refused.
 
 Fallback moves to the next target only when the policy allows it, only for unavailability (cannot connect, no
@@ -181,13 +219,21 @@ The reason is written for a person. Examples:
 Format `sb_<id>_<secret>`. Shown once at creation. Stored: id, SHA-256 of the secret, name, team, default
 repo, created, expires, revoked, last used. Verified keys are cached in memory for a few seconds, so a
 revocation takes effect within that window; the window is configurable and documented.
+Unknown key ids are cached as unknown for the same window, so repeated made-up ids do not reach the
+database. Failed authentication is throttled per remote address with a token bucket (configurable, on by
+default): while an address has no failures left, every request from it gets a 429 with `retry-after`, a good
+key included. Successful requests take nothing from the bucket. The address is the connection's own remote
+address (an IPv6 address counts by its /64); `X-Forwarded-For` and similar headers are not trusted yet, so
+behind a proxy every client shares the proxy's bucket. The throttle holds a bounded number of addresses.
 
 In Phase 1 keys are managed only by the `songbird keys` command on the server itself. There is no admin API
 until Phase 5 brings sign-on and roles.
 
 ### Storage
 
-SQLite in the data directory, behind an interface. Migrations are embedded and applied at start.
+SQLite in the data directory, behind an interface. Migrations are embedded and applied at start. A new data
+directory is created 0700 and the database 0600. If they already exist with looser modes, `songbird serve`
+warns at startup and leaves them as they are.
 
 ### Configuration
 
@@ -219,7 +265,17 @@ repo, task, rule, backend, backend kind, where it runs, model, reason, what it f
 byte, total time, tokens in and out and cache-read and cache-write tokens when the backend reports them,
 bytes in and out, and an error class.
 
-Never recorded: prompts, completions, tool arguments, key secrets, backend credentials. Health checks are not
+`tokens_in` is always the total input tokens, cached ones included, whatever the backend style: an
+OpenAI-style backend's prompt tokens as reported (they already include cached tokens), and an
+Anthropic-style backend's input tokens plus its cache-read and cache-write tokens. `tokens_cache_read` and
+`tokens_cache_write` are the parts of that total read from and written to the cache. What the client
+receives is in its own protocol's convention and is not changed by this.
+
+Never recorded: prompts, completions, tool arguments, key secrets, backend credentials. Field names, block
+types, tool names and ids chosen by a client or backend are not recorded either: reasons use fixed wording, and
+a refusal sent back to the client may name its own field while the record's reason does not. The model name
+asked for, the repo hint and the path of an unknown endpoint are recorded, clipped. Every string in a record
+is clipped once more on the way out. Health checks are not
 recorded either, so probes do not flood the log.
 
 ## Compute pool (Phase 2, planned)

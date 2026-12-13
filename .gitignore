@@ -24,5 +24,5 @@ node_modules/
 # OS
 .DS_Store
 
-# Agent worktrees
-.claude/worktrees/
+# Local tool state: agent worktrees, preview settings
+.claude/

@@ -249,3 +249,39 @@ func TestStatus(t *testing.T) {
 		t.Error("Status")
 	}
 }
+
+// lookupStore counts GetKey calls.
+type lookupStore struct {
+	store.Store
+	gets atomic.Int64
+}
+
+func (l *lookupStore) GetKey(ctx context.Context, id string) (store.Key, error) {
+	l.gets.Add(1)
+	return l.Store.GetKey(ctx, id)
+}
+
+func TestUnknownIDsCachedNegatively(t *testing.T) {
+	t.Parallel()
+	ls := &lookupStore{Store: newStore(t)}
+	ctx := context.Background()
+	clk := &clock{t: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	ttl := 5 * time.Second
+	v := NewVerifier(ls, VerifierOptions{CacheTTL: ttl, Now: clk.Now})
+	defer v.Close()
+	// A well-formed key for an id that does not exist, built at run time.
+	full, _, _ := Create(ctx, newStore(t), CreateParams{Name: "elsewhere"}, clk.Now())
+	for range 5 {
+		if _, err := v.Verify(ctx, full); !errors.Is(err, ErrUnknown) {
+			t.Fatalf("unknown id: %v", err)
+		}
+	}
+	if n := ls.gets.Load(); n != 1 {
+		t.Errorf("store lookups for one unknown id within the window = %d, want 1", n)
+	}
+	clk.Add(ttl)
+	v.Verify(ctx, full)
+	if n := ls.gets.Load(); n != 2 {
+		t.Errorf("after the window lookups = %d, want 2", n)
+	}
+}

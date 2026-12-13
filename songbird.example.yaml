@@ -42,8 +42,13 @@ limits:
   max_concurrent_per_key: 16        # more at once get 429
   requests_per_minute_per_key: 600  # more get 429 with retry-after
   # Verified keys are cached this long, so a revoked key stops working within
-  # this window. "0s" turns the cache off.
+  # this window, at most 1m. "0s" turns the cache off.
   key_cache_ttl: 5s
+  # Failed authentication is throttled per remote address (the connection's
+  # own address; X-Forwarded-For is not trusted). An address may fail this
+  # many times at once and regains this many per minute; while it has none
+  # left, every request from it gets 429 with retry-after. 0 turns it off.
+  auth_failures_per_minute: 30
   max_response_bytes: 67108864      # 64 MB cap on a non-streamed backend response
   # A backend that fails this many times in a row (cannot connect, no first
   # byte in time, 429 or 5xx) is rested for backend_cooldown; traffic moves
@@ -75,6 +80,11 @@ backends:
     credential_file: ""
     # Must be true to send a credential over plain http to a non-loopback host.
     allow_insecure: false
+    # Images given by URL make the backend fetch that address, so a client
+    # could point a machine inside the network anywhere. refuse (the default
+    # for where: own and rented) answers 400 naming the field; inline image
+    # data is always allowed. allow is the default for frontier.
+    image_urls: refuse
     # Used only when an Anthropic-style client is routed here and the
     # request is translated. The output-limit field this server expects:
     # max_tokens | max_completion_tokens.
@@ -82,6 +92,11 @@ backends:
     # Ask for a final usage chunk on translated streams, so token counts
     # reach the route record.
     stream_usage: true
+    # An Anthropic-style client's effort setting, sent as reasoning_effort
+    # (send) or dropped and listed (drop). Some local servers refuse
+    # reasoning_effort for models that do not reason; default drop for
+    # where: own, send otherwise.
+    reasoning_effort: drop
 
   # The frontier model, reached over HTTPS. Its credential is read from the
   # environment variable named here at start-up; the value is never logged.
@@ -102,7 +117,8 @@ backends:
     sampling: drop
 
 routing:
-  # May a key address "<backend>/<model>" directly, bypassing the rules?
+  # May clients address "<backend>/<model>" directly, bypassing the rules?
+  # One switch for the whole gateway, not per key.
   allow_direct: false
   # Rules are tried in order; the first match wins. An empty match field
   # matches anything. If nothing matches, the request is refused.
@@ -125,8 +141,23 @@ routing:
       fallback: unavailable
       reason: "local first by policy (no eval evidence yet)"
 
+    # match.model may be a pattern: '*' matches any run of characters and the
+    # pattern must match the whole name ("claude-*", "gpt-*", "*"). Only '*'
+    # is special and a pattern may not contain '/'. An exact-name rule wins
+    # over a pattern only by coming earlier in this list. A coding tool that
+    # sends its own model name can be routed this way; a rule matched by a
+    # pattern is treated like "songbird", so the routing table applies.
+    # - name: coding-tool
+    #   match: {model: "claude-*"}
+    #   targets:
+    #     - {backend: local, model: "qwen3.5:9b"}
+    #   fallback: none
+    #   reason: "coding tool sent its own model name; local by policy"
+
   # Optional routing table (JSON, version 1), loaded at start: repo and task
-  # kind to a target, with its evidence. When a request to "songbird" carries
-  # both x-songbird-repo and x-songbird-task and a cell matches, the cell's
-  # target goes first. Empty means rules only.
+  # kind to a target, with its evidence. When a request to "songbird", or one
+  # matched by a model pattern, carries both x-songbird-repo and
+  # x-songbird-task and a cell matches, the cell's target goes first, but only
+  # if the matched rule lists that target: rules say what is allowed, the
+  # table chooses among it. Empty means rules only.
   table_file: ""

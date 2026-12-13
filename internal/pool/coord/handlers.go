@@ -2,7 +2,6 @@ package coord
 
 import (
 	"bufio"
-	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -285,22 +284,4 @@ func (c *Coordinator) modelFile(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	http.ServeContent(w, r, "", time.Time{}, f)
-}
-
-// waitFor is a helper for tests: it waits until cond holds under the lock.
-func (c *Coordinator) waitFor(ctx context.Context, cond func() bool) error {
-	for {
-		c.mu.Lock()
-		ok := cond()
-		ch := c.wake
-		c.mu.Unlock()
-		if ok {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ch:
-		}
-	}
 }

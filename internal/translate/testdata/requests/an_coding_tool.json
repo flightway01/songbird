@@ -1,0 +1,227 @@
+{
+  "client": "anthropic",
+  "model": "backend-model",
+  "options": {
+    "DefaultMaxTokens": 0,
+    "KeepSampling": false,
+    "MaxTokensField": "max_tokens",
+    "StreamUsage": true
+  },
+  "in": {
+    "model": "claude-opus-5",
+    "max_tokens": 64000,
+    "stream": true,
+    "context_management": {
+      "edits": [
+        {
+          "type": "clear_thinking_20251015",
+          "keep": "all"
+        }
+      ]
+    },
+    "metadata": {
+      "user_id": "{\"device_id\":\"d\",\"session_id\":\"s\"}"
+    },
+    "output_config": {
+      "effort": "high"
+    },
+    "thinking": {
+      "type": "adaptive",
+      "display": "omitted"
+    },
+    "system": [
+      {
+        "type": "text",
+        "text": "You are a coding tool."
+      },
+      {
+        "type": "text",
+        "text": "Work in the current folder.",
+        "cache_control": {
+          "type": "ephemeral",
+          "scope": "global"
+        }
+      }
+    ],
+    "tools": [
+      {
+        "name": "Read",
+        "description": "Read a file",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "file_path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "file_path"
+          ]
+        }
+      },
+      {
+        "name": "Bash",
+        "description": "Run a command",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "command": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ]
+        },
+        "defer_loading": false
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "What does notes.txt say?",
+            "cache_control": {
+              "type": "ephemeral"
+            }
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "",
+            "signature": "sig"
+          },
+          {
+            "type": "text",
+            "text": "Reading it."
+          },
+          {
+            "type": "tool_use",
+            "id": "toolu_01",
+            "name": "Read",
+            "input": {
+              "file_path": "notes.txt"
+            }
+          }
+        ]
+      },
+      {
+        "role": "system",
+        "content": "The user changed the working folder."
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_01",
+            "content": [
+              {
+                "type": "text",
+                "text": "hello"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "want": {
+    "max_tokens": 64000,
+    "messages": [
+      {
+        "content": "You are a coding tool.",
+        "role": "system"
+      },
+      {
+        "content": "Work in the current folder.",
+        "role": "system"
+      },
+      {
+        "content": "What does notes.txt say?",
+        "role": "user"
+      },
+      {
+        "content": "Reading it.",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"file_path\":\"notes.txt\"}",
+              "name": "Read"
+            },
+            "id": "toolu_01",
+            "type": "function"
+          }
+        ]
+      },
+      {
+        "content": "hello",
+        "role": "tool",
+        "tool_call_id": "toolu_01"
+      },
+      {
+        "content": "The user changed the working folder.",
+        "role": "system"
+      }
+    ],
+    "model": "backend-model",
+    "reasoning_effort": "high",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Read a file",
+          "name": "Read",
+          "parameters": {
+            "properties": {
+              "file_path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "file_path"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Run a command",
+          "name": "Bash",
+          "parameters": {
+            "properties": {
+              "command": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "command"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      }
+    ]
+  },
+  "adjusted": [
+    "cache_control",
+    "context_management",
+    "metadata",
+    "thinking",
+    "tools.defer_loading"
+  ],
+  "no_round_trip": "OpenAI-style clients' mid-conversation system messages are refused toward Anthropic-style backends"
+}

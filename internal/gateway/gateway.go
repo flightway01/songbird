@@ -79,6 +79,7 @@ type Server struct {
 
 	rate     *rateLimiter
 	conc     *concurrencyLimiter
+	authFail *authThrottle
 	draining atomic.Bool
 	models   []byte
 }
@@ -110,6 +111,7 @@ func New(o Options) (*Server, error) {
 	}
 	s.rate = newRateLimiter(s.cfg.Limits.RequestsPerMinutePerKey, s.now)
 	s.conc = newConcurrencyLimiter(s.cfg.Limits.MaxConcurrentPerKey)
+	s.authFail = newAuthThrottle(s.cfg.Limits.AuthFailuresPerMinute, s.now)
 	s.models = modelList(s.cfg)
 	return s, nil
 }
@@ -129,6 +131,9 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/healthz", method(http.MethodGet, http.HandlerFunc(s.healthz)))
 	mux.Handle("/readyz", method(http.MethodGet, http.HandlerFunc(s.readyz)))
+	// Some coding tools probe this path, without a key, before their first
+	// request; an empty 200 lets them go on.
+	mux.Handle("/api/hello", method(http.MethodGet, http.HandlerFunc(hello)))
 	mux.Handle("/v1/models", api(method(http.MethodGet, http.HandlerFunc(s.listModels))))
 	mux.Handle("/v1/chat/completions", api(method(http.MethodPost, orRelay(s.handlers.ChatCompletions, apierr.OpenAI, backend.ChatCompletions))))
 	mux.Handle("/v1/messages", api(method(http.MethodPost, orRelay(s.handlers.Messages, apierr.Anthropic, backend.Messages))))
@@ -137,15 +142,18 @@ func (s *Server) Handler() http.Handler {
 	return s.requestID(s.recover(s.record(s.limitBody(mux))))
 }
 
-// knownEndpoints are recorded by path; anything else is recorded as "other"
-// so a client cannot write arbitrary text into the record through the URL.
+// knownEndpoints are recorded by path; anything else is recorded as
+// "other", with its path clipped and made printable in the record's path
+// field. A path is not content, and it shows which endpoints clients expect.
 var knownEndpoints = map[string]bool{
 	"/v1/models": true, "/v1/chat/completions": true, "/v1/messages": true, "/v1/messages/count_tokens": true,
 }
 
 // unrecorded paths are the health probes, which would otherwise flood the
 // record every few seconds.
-var unrecorded = map[string]bool{"/healthz": true, "/readyz": true}
+var unrecorded = map[string]bool{"/healthz": true, "/readyz": true, "/api/hello": true}
+
+func hello(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
 
 func method(m string, h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -304,6 +312,10 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 // Run is `songbird serve`: it opens storage and the record, builds the
 // server, listens on server.listen and serves until ctx is cancelled.
 func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
+	// Checked before opening, so what is reported is what was already there.
+	for _, w := range store.LoosePermissions(cfg.DataDir) {
+		logger.Warn("data directory permissions are too open", "detail", w)
+	}
 	st, err := store.OpenSQLite(ctx, cfg.DataDir)
 	if err != nil {
 		return err

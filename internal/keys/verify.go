@@ -38,6 +38,7 @@ type Verifier struct {
 type cachedKey struct {
 	rec     store.Key
 	fetched time.Time
+	missing bool // the store has no key with this id
 }
 
 type touch struct {
@@ -125,13 +126,19 @@ func (v *Verifier) lookup(ctx context.Context, id string, now time.Time) (store.
 		c, ok := v.cache[id]
 		v.mu.Unlock()
 		if ok && now.Sub(c.fetched) < v.ttl {
+			if c.missing {
+				return store.Key{}, store.ErrNotFound
+			}
 			return c.rec, nil
 		}
 	}
 	rec, err := v.store.GetKey(ctx, id)
-	if err != nil {
+	missing := errors.Is(err, store.ErrNotFound)
+	if err != nil && !missing {
 		return store.Key{}, err
 	}
+	// Unknown ids are cached too, for the same window, so a stream of made-up
+	// ids does not reach the database each time.
 	if v.ttl > 0 {
 		v.mu.Lock()
 		if len(v.cache) >= maxCached {
@@ -144,10 +151,10 @@ func (v *Verifier) lookup(ctx context.Context, id string, now time.Time) (store.
 				clear(v.cache)
 			}
 		}
-		v.cache[id] = cachedKey{rec: rec, fetched: now}
+		v.cache[id] = cachedKey{rec: rec, fetched: now, missing: missing}
 		v.mu.Unlock()
 	}
-	return rec, nil
+	return rec, err
 }
 
 // touch queues a "last used" write at most once per TouchInterval per key.

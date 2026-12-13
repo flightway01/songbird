@@ -137,7 +137,11 @@ const tableJSON = `{"version":1,"generated":"2026-12-01T00:00:00Z","source":"pro
 
 func TestTable(t *testing.T) {
 	t.Parallel()
-	c := cfg(t, nil)
+	// The default rule allows local/mid, so the cell may choose it.
+	allowMid := func(c *config.Config) {
+		c.Routing.Rules[4].Targets = append(c.Routing.Rules[4].Targets, config.Target{Backend: "local", Model: "mid"})
+	}
+	c := cfg(t, allowMid)
 	tab, err := ParseTable([]byte(tableJSON), c)
 	if err != nil {
 		t.Fatal(err)
@@ -146,7 +150,7 @@ func TestTable(t *testing.T) {
 	// Hit: the cell's target first, then the rule's others (fallback allowed).
 	d, _ := r.Decide(Request{Model: "songbird", Repo: "payments-api", Task: "verify"})
 	if !d.Table || names(d) != "local/mid,local/small,frontier/big" ||
-		d.Reason != `table: passed 9 of 10 verify tasks (repo payments-api, task verify; rule "default")` {
+		d.Reason != `table: passed 9 of 10 verify tasks (task verify; rule "default")` {
 		t.Errorf("hit: %s %q", names(d), d.Reason)
 	}
 	// Miss: no repo, other task, or a named model.
@@ -160,11 +164,20 @@ func TestTable(t *testing.T) {
 		}
 	}
 	// A rule without fallback keeps only the cell's target.
-	c2 := cfg(t, func(c *config.Config) { c.Routing.Rules[4].Fallback = config.FallbackNone })
+	c2 := cfg(t, func(c *config.Config) { allowMid(c); c.Routing.Rules[4].Fallback = config.FallbackNone })
 	tab2, _ := ParseTable([]byte(tableJSON), c2)
 	d, _ = New(c2, tab2).Decide(Request{Model: "songbird", Repo: "payments-api", Task: "verify"})
 	if names(d) != "local/mid" {
 		t.Errorf("no-fallback rule: %s", names(d))
+	}
+	// Rules say what is allowed: a cell naming a target outside the matched
+	// rule is ignored, and the reason says so without client text.
+	c3 := cfg(t, nil)
+	tab3, _ := ParseTable([]byte(tableJSON), c3)
+	d, _ = New(c3, tab3).Decide(Request{Model: "songbird", Repo: "payments-api", Task: "verify"})
+	if d.Table || names(d) != "local/small,frontier/big" || !strings.HasSuffix(d.Reason, "names a target this rule does not allow, so it was ignored") ||
+		strings.Contains(d.Reason, "payments-api") {
+		t.Errorf("cell outside the rule: %s %q", names(d), d.Reason)
 	}
 }
 
@@ -215,5 +228,35 @@ func TestHeaderSafeAndFellBack(t *testing.T) {
 	r := FellBack(`rule "default": local first`, []string{"local/small: could not connect"}, Target{Backend: config.Backend{ID: "frontier"}, Model: "big"})
 	if r != `rule "default": local first; local/small: could not connect; fell back to frontier/big` {
 		t.Errorf("FellBack = %q", r)
+	}
+}
+
+func TestModelPatternRules(t *testing.T) {
+	t.Parallel()
+	c := cfg(t, func(c *config.Config) {
+		// An exact rule before a pattern wins by order; the pattern catches the rest.
+		c.Routing.Rules = append(c.Routing.Rules,
+			config.Rule{Name: "claude-exact", Match: config.Match{Model: "claude-pinned"}, Targets: []config.Target{{Backend: "local", Model: "small"}}, Fallback: config.FallbackNone},
+			config.Rule{Name: "claude-any", Match: config.Match{Model: "claude-*"}, Targets: []config.Target{{Backend: "frontier", Model: "big"}, {Backend: "local", Model: "small"}, {Backend: "local", Model: "mid"}}, Fallback: config.FallbackUnavailable},
+		)
+	})
+	tab, err := ParseTable([]byte(tableJSON), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := New(c, tab)
+	if d, err := r.Decide(Request{Model: "claude-opus-x"}); err != nil || d.Rule != "claude-any" || names(d) != "frontier/big,local/small,local/mid" {
+		t.Errorf("pattern: %+v %v", d, err)
+	}
+	if d, _ := r.Decide(Request{Model: "claude-pinned", Repo: "payments-api", Task: "verify"}); d.Rule != "claude-exact" || d.Table {
+		t.Errorf("exact before pattern: %+v", d)
+	}
+	// A pattern match lets the table choose, like the virtual model.
+	d, _ := r.Decide(Request{Model: "claude-opus-x", Repo: "payments-api", Task: "verify"})
+	if !d.Table || names(d) != "local/mid,frontier/big,local/small" {
+		t.Errorf("table on pattern: %s %q", names(d), d.Reason)
+	}
+	if _, err := r.Decide(Request{Model: "xclaude-1"}); !errors.Is(err, ErrNoRoute) {
+		t.Errorf("anchored: %v", err)
 	}
 }

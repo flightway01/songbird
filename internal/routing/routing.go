@@ -8,6 +8,13 @@
 //	<backend>/<model>  a backend addressed directly, when routing.allow_direct is on
 //	anything else      matched against the rules' match.model
 //
+// match.model is an exact name or a pattern where '*' matches any run of
+// characters ("claude-*", "*"), anchored to the whole name. Rules are tried
+// in order and the first match wins, so an exact-name rule beats a pattern
+// only by coming first. The routing table applies when the client asked for
+// "songbird" or the rule matched by pattern; a name matched exactly, or the
+// direct form, is what the client named and is never swapped.
+//
 // No match is an error, never a guess.
 package routing
 
@@ -99,26 +106,45 @@ func (r *Router) Decide(req Request) (Decision, error) {
 			why = "matched"
 		}
 		d.Reason = fmt.Sprintf("rule %q: %s", rule.Name, why)
-		if req.Model == VirtualModel && req.Repo != "" && req.Task != "" && r.table != nil {
+		routerChooses := req.Model == VirtualModel || config.IsModelPattern(rule.Match.Model)
+		if routerChooses && req.Repo != "" && req.Task != "" && r.table != nil {
 			if cell, ok := r.table.lookup(req.Repo, req.Task); ok {
-				b, _ := r.cfg.Backend(cell.Target.Backend) // checked at load
-				first := Target{Backend: b, Model: cell.Target.Model}
-				rest := []Target{}
-				if d.Fallback {
-					for _, t := range d.Targets {
-						if t.Name() != first.Name() {
-							rest = append(rest, t)
-						}
-					}
-				}
-				d.Targets = append([]Target{first}, rest...)
-				d.Table = true
-				d.Reason = fmt.Sprintf("table: %s (repo %s, task %s; rule %q)", cell.Evidence, req.Repo, req.Task, rule.Name)
+				r.applyCell(&d, cell, rule.Name, req)
 			}
 		}
 		return d, nil
 	}
 	return Decision{}, fmt.Errorf("%w for model %q", ErrNoRoute, req.Model)
+}
+
+// applyCell puts a table cell's target first, but only if the matched rule
+// allows that target: rules say what is allowed, the table chooses among it.
+// The rule's other targets follow only when the rule allows fallback. A cell
+// outside the rule is ignored and the reason says so in fixed words.
+func (r *Router) applyCell(d *Decision, cell TableCell, rule string, req Request) {
+	want := cell.Target.Backend + "/" + cell.Target.Model
+	var first *Target
+	for i := range d.Targets {
+		if d.Targets[i].Name() == want {
+			first = &d.Targets[i]
+			break
+		}
+	}
+	if first == nil {
+		d.Reason += "; the routing table's entry for this repo and task names a target this rule does not allow, so it was ignored"
+		return
+	}
+	targets := []Target{*first}
+	if d.Fallback {
+		for _, t := range d.Targets {
+			if t.Name() != want {
+				targets = append(targets, t)
+			}
+		}
+	}
+	d.Targets = targets
+	d.Table = true
+	d.Reason = fmt.Sprintf("table: %s (task %s; rule %q)", cell.Evidence, req.Task, rule)
 }
 
 // direct handles "<backend>/<model>" when allowed and configured.
@@ -142,7 +168,7 @@ func (r *Router) direct(req Request) (Decision, bool) {
 }
 
 func matches(m config.Match, req Request) bool {
-	return (m.Model == "" || m.Model == req.Model) &&
+	return (m.Model == "" || config.MatchModel(m.Model, req.Model)) &&
 		(m.Team == "" || m.Team == req.Team) &&
 		(m.Repo == "" || m.Repo == req.Repo) &&
 		(m.Task == "" || m.Task == req.Task)

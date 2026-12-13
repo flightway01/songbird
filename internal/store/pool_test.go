@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"sync"
 	"testing"
 	"time"
@@ -109,14 +108,4 @@ func TestMachineLifecycleAndModels(t *testing.T) {
 	if m, err := s.GetModelByHash(ctx, "h2"); err != nil || m.Path != "/q" {
 		t.Errorf("by hash: %+v %v", m, err)
 	}
-}
-
-// migrationCount is the number of embedded migrations.
-func migrationCount(t *testing.T) int {
-	t.Helper()
-	names, err := fs.Glob(migrationFS, "migrations/*.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return len(names)
 }

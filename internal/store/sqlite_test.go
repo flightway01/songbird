@@ -42,8 +42,10 @@ func TestOpenCreatesPrivateFilesAndMigrates(t *testing.T) {
 	if err := s.db.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&busy); err != nil || busy <= 0 {
 		t.Errorf("busy_timeout = %d, %v", busy, err)
 	}
+	files, _ := migrationFS.ReadDir("migrations")
+	want := len(files)
 	var n int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil || n != migrationCount(t) {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil || n != want || want < 2 {
 		t.Errorf("schema_migrations rows = %d, %v", n, err)
 	}
 	if err := s.Ping(ctx); err != nil {
@@ -53,7 +55,7 @@ func TestOpenCreatesPrivateFilesAndMigrates(t *testing.T) {
 
 	// Reopening applies nothing twice.
 	s2 := open(t, dir)
-	if err := s2.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil || n != migrationCount(t) {
+	if err := s2.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil || n != want {
 		t.Errorf("after reopen schema_migrations rows = %d, %v", n, err)
 	}
 }

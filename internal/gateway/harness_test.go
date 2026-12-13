@@ -118,6 +118,9 @@ type resp struct {
 	status int
 	header http.Header
 	body   []byte
+	// readErr is the error that ended reading the body: nil for a clean
+	// end, io.ErrUnexpectedEOF or similar when the gateway dropped it.
+	readErr error
 }
 
 func (r resp) json(t *testing.T) map[string]any {
@@ -148,8 +151,8 @@ func (h *harness) do(method, path, body string, headers ...string) resp {
 		h.t.Fatal(err)
 	}
 	defer res.Body.Close()
-	b, _ := io.ReadAll(res.Body)
-	return resp{status: res.StatusCode, header: res.Header, body: b}
+	b, rerr := io.ReadAll(res.Body)
+	return resp{status: res.StatusCode, header: res.Header, body: b, readErr: rerr}
 }
 
 func (h *harness) bearer() []string { return []string{"Authorization", "Bearer " + h.key} }
