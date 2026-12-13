@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -86,12 +88,43 @@ func (l ExecLauncher) Launch(model, path string, port, slots int) (Process, erro
 		return nil, err
 	}
 	p := &execProc{cmd: cmd, done: make(chan struct{}), log: lf}
+	pidFile := l.pidFile(model)
+	os.WriteFile(pidFile, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600)
 	go func() {
 		cmd.Wait()
+		os.Remove(pidFile)
 		lf.Close()
 		close(p.done)
 	}()
 	return p, nil
+}
+
+func (l ExecLauncher) pidFile(model string) string {
+	return filepath.Join(l.LogDir, "engine-"+model+".pid")
+}
+
+// Reap stops engines left running by an earlier agent that died without
+// stopping them (killed outright, say). It only signals a process whose pid
+// file this launcher wrote and whose program is still the engine.
+func (l ExecLauncher) Reap() int {
+	files, _ := filepath.Glob(filepath.Join(l.LogDir, "engine-*.pid"))
+	n := 0
+	for _, f := range files {
+		data, _ := os.ReadFile(f)
+		os.Remove(f)
+		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err != nil || pid <= 1 || syscall.Kill(pid, 0) != nil {
+			continue
+		}
+		out, err := exec.Command("ps", "-o", "command=", "-p", strconv.Itoa(pid)).Output()
+		if err != nil || !strings.Contains(string(out), l.Path) {
+			continue
+		}
+		if syscall.Kill(pid, syscall.SIGTERM) == nil {
+			n++
+		}
+	}
+	return n
 }
 
 // cappedFile is a log file that starts over (keeping one previous file)

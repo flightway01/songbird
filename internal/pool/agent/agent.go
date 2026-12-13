@@ -166,6 +166,11 @@ func New(o Options) (*Agent, error) {
 	if a.launcher == nil {
 		return nil, errors.New("agent: an engine launcher is required")
 	}
+	if r, ok := a.launcher.(interface{ Reap() int }); ok {
+		if n := r.Reap(); n > 0 {
+			a.log.Warn("agent: stopped engines left running by an earlier agent", "count", n)
+		}
+	}
 	a.hw = DetectHardware()
 	if o.MemoryBudget <= 0 {
 		a.o.MemoryBudget = a.hw.MemoryBytes * 3 / 4

@@ -115,8 +115,8 @@ func ValidPoolModelName(s string) bool { return poolModelNameRe.MatchString(s) }
 func (p *Pool) normalize() {
 	for i := range p.Models {
 		m := &p.Models[i]
-		if m.MinReplicas == 0 {
-			m.MinReplicas = 1
+		if m.MinReplicas == 0 && m.MaxReplicas == 0 {
+			m.MinReplicas = 1 // neither given; an explicit min_replicas: 0 stays 0
 		}
 		if m.MaxReplicas == 0 {
 			m.MaxReplicas = max(m.MinReplicas, p.MaxReplicas)

@@ -352,3 +352,29 @@ func TestFreePortStaysInRange(t *testing.T) {
 		}
 	}
 }
+
+func TestReapStopsEnginesLeftByADeadAgent(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fake-engine")
+	os.WriteFile(script, []byte("#!/bin/sh\ntrap 'kill $!; exit 0' TERM\nsleep 30 &\nwait\n"), 0o700)
+	model := filepath.Join(dir, "m.gguf")
+	os.WriteFile(model, []byte("x"), 0o600)
+	l := ExecLauncher{Path: script, LogDir: filepath.Join(dir, "logs")}
+	p, err := l.Launch("m1", model, 18399, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The agent "dies" here without stopping p. A new launcher reaps it.
+	if n := (ExecLauncher{Path: script, LogDir: l.LogDir}).Reap(); n != 1 {
+		t.Fatalf("reaped %d", n)
+	}
+	select {
+	case <-p.Done():
+	case <-time.After(5 * time.Second):
+		p.Stop()
+		t.Fatal("engine left running")
+	}
+	if n := l.Reap(); n != 0 {
+		t.Errorf("second reap stopped %d", n)
+	}
+}
