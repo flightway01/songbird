@@ -56,6 +56,14 @@ routing table's `(repo, *)` row, which only a model that passed every kind of ta
 ships one starting rule: a request offering tools, none of which can change files or run commands, is
 `research`.
 
+What the research evidence means: a `research` row says how a model did on questions about this repo's code
+(which function calls which, which type implements an interface), graded by the letter it chose. In
+**loop** mode, the table's default since the evals' fourth round, the code is not in the prompt: the model
+had to find and read it with `list_files`, `read_file` and `search`, which is what a coding tool's
+read-only loop asks of it. In **oneshot** mode the code was in the prompt, so passing says only that the
+model can read code it is shown, not that it can find it with tools. The evidence line names the mode, and
+a table decided on one-shot results should not be trusted for tool-using traffic.
+
 Record: `task`, `task_source` (`header`, `rule` or `none`), and `classify_rule` (the configured name of the
 rule that matched).
 

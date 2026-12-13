@@ -77,6 +77,7 @@ models:
     # with nothing gradable are counted as cut-off, not as wrong.
     # max_tokens: 8192
     # timeout: 600s
+    # loop: {max_steps: 20, max_time: 20m}
 
 # Where a cell goes when no local model passed, and the other arm of
 # `songbird eval compare`. endpoint and call say how compare reaches it
@@ -94,6 +95,10 @@ bars:
   pass_rate: 0.8      # at least this share of tasks passed
   lower_bound: 0.6    # and the low end of the 95% Wilson interval at least this
   min_tasks: 20       # on at least this many tasks
+  # Which mode's results decide a cell: loop (the model works through tools,
+  # as a coding tool does) or oneshot (the code is in the prompt). The two
+  # are scored apart and never pooled.
+  mode: loop
 
 # The largest median model time each kind may take.
 time_budget:
@@ -104,8 +109,14 @@ time_budget:
 run:
   concurrency: 1      # model calls at once
   timeout: 180s       # per task
-  max_tokens: 2048
+  max_tokens: 2048    # per reply
   temperature: 0
+  # Limits for each loop-mode attempt; models[].loop and frontier.loop
+  # override them.
+  loop:
+    max_steps: 12      # replies the model may give
+    max_tokens: 64000  # prompt and completion tokens over the whole loop
+    max_time: 10m      # wall time, tool runs included
 
 sandbox:
   concurrency: 4      # test runs at once
