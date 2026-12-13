@@ -37,6 +37,9 @@ type Result struct {
 	PromptTokens     int    `json:"prompt_tokens,omitempty"`
 	CompletionTokens int    `json:"completion_tokens,omitempty"`
 	Finish           string `json:"finish,omitempty"`
+	// RoutedTo is "<backend>/<model>" when the endpoint was the Songbird
+	// gateway and said where it sent the request.
+	RoutedTo string `json:"routed_to,omitempty"`
 
 	// Slept counts attempts (model calls or test runs) thrown away and run
 	// again because the machine slept during them.
@@ -59,6 +62,9 @@ type RunOptions struct {
 	Timeout               time.Duration
 	MaxTokens             int
 	Temperature           float64
+	// Headers, when set, gives the request headers for a task (the
+	// gateway's repo and task hints).
+	Headers func(Task) map[string]string
 	// CallConcurrency bounds model calls; GradeConcurrency bounds test runs.
 	CallConcurrency, GradeConcurrency int
 	// Engines grade tasks, one per repo.
@@ -127,11 +133,15 @@ func RunModel(ctx context.Context, ts []Task, o RunOptions) ([]Result, error) {
 				var rep model.Reply
 				var err error
 				slept := 0
+				var hdr map[string]string
+				if o.Headers != nil {
+					hdr = o.Headers(t)
+				}
 				for {
 					sp := startSpan()
 					rep, err = o.Client.Chat(ctx, model.Request{
 						Model: o.Call, System: System, User: t.Prompt, MaxTokens: o.MaxTokens,
-						Temperature: o.Temperature, Seed: t.Seed, Extra: o.Extra, Timeout: o.Timeout,
+						Temperature: o.Temperature, Seed: t.Seed, Extra: o.Extra, Timeout: o.Timeout, Headers: hdr,
 					})
 					gap := sp.slept()
 					if gap == 0 || slept == maxSleepRetries || ctx.Err() != nil {
@@ -156,6 +166,9 @@ func RunModel(ctx context.Context, ts []Task, o RunOptions) ([]Result, error) {
 					TTFBms: a.reply.TTFB.Milliseconds(), ModelMs: a.reply.Total.Milliseconds(),
 					PromptTokens: a.reply.PromptTokens, CompletionTokens: a.reply.CompletionTokens,
 					Finish: a.reply.FinishReason, Reply: a.reply.Text, Slept: a.slept}
+				if a.reply.Backend != "" {
+					r.RoutedTo = a.reply.Backend + "/" + a.reply.Model
+				}
 				eng := o.Engines[t.Repo]
 				if eng != nil {
 					r.Sandbox = eng.Runner.Name()

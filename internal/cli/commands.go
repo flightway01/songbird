@@ -17,7 +17,7 @@ func commands() []Command {
 	return []Command{
 		{Name: "agent", Summary: "Run a pooled machine: agent join|run", Run: runAgent},
 		{Name: "config", Summary: "Validate a config file: config check [--config FILE]", Run: runConfig},
-		{Name: "eval", Summary: "Evals on your own code: eval build|run|scores|table|selfcheck --config FILE", Run: evalcli.Run},
+		{Name: "eval", Summary: "Evals on your own code: eval build|run|scores|table|selfcheck|compare --config FILE", Run: evalcli.Run},
 		{Name: "help", Summary: "Show usage, or details for one command", Run: runHelp},
 		{Name: "keys", Summary: "Manage API keys: keys create|list|revoke", Run: runKeys},
 		{Name: "machines", Summary: "Manage pooled machines: machines invite|list|approve|revoke", Run: runMachines},

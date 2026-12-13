@@ -515,3 +515,26 @@ func TestStarIsNotARepoName(t *testing.T) {
 	body := strings.Replace(minimal, "match: {model: songbird}", `match: {model: songbird, repo: "*"}`, 1)
 	wantAll(t, errorsOf(t, body), "routing.rules[0].match.repo")
 }
+
+func TestPrices(t *testing.T) {
+	t.Parallel()
+	body := strings.Replace(minimal, `    models: ["m1"]`, `    models: ["m1"]
+    prices: {m1: {input_per_mtok: 0.5, output_per_mtok: 2}}`, 1)
+	cfg, err := Parse([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := cfg.Backends[0].PriceOf("m1"); !ok || p.OutputPerMTok != 2 {
+		t.Errorf("PriceOf: %+v %v", p, ok)
+	}
+	if p, ok := cfg.Backends[0].PriceOf("other"); !ok || p != (Price{}) {
+		t.Errorf("own default: %+v %v", p, ok)
+	}
+	cfg.Backends[0].Where = WhereFrontier
+	if _, ok := cfg.Backends[0].PriceOf("other"); ok {
+		t.Error("an unpriced frontier model has no price")
+	}
+	bad := strings.Replace(minimal, `    models: ["m1"]`, `    models: ["m1"]
+    prices: {m1: {input_per_mtok: -1}, m9: {output_per_mtok: 1}}`, 1)
+	wantAll(t, errorsOf(t, bad), `backends[0].prices["m1"]: prices must not be negative`, `backends[0].prices["m9"]: backend "local" does not list model "m9"`)
+}

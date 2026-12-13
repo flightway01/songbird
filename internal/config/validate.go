@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"maps"
+	"math"
 	"net"
 	"net/url"
 	"regexp"
@@ -213,6 +215,16 @@ func (c *Config) Validate() Errors {
 				add(mp, "duplicate model %q", m)
 			}
 			mseen[m] = true
+		}
+		for _, m := range slices.Sorted(maps.Keys(b.Prices)) {
+			pr := b.Prices[m]
+			pp := fmt.Sprintf("%s.prices[%q]", p, m)
+			if !mseen[m] {
+				add(pp, "backend %q does not list model %q", b.ID, m)
+			}
+			if pr.InputPerMTok < 0 || pr.OutputPerMTok < 0 || math.IsNaN(pr.InputPerMTok) || math.IsNaN(pr.OutputPerMTok) {
+				add(pp, "prices must not be negative")
+			}
 		}
 		if b.AnthropicVersion != "" && b.Kind != KindAnthropic {
 			add(p+".anthropic_version", "only applies to anthropic backends")

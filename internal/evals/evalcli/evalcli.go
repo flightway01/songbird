@@ -39,6 +39,7 @@ Subcommands:
   scores     Show scores per repo, kind and model
   table      Write the gateway routing table from the scores
   selfcheck  Grade each task's original code (must pass) and a stub (must fail)
+  compare    On the held-back set: routed through the gateway vs frontier only
 
 Run 'songbird eval <subcommand> -h' for its flags.
 `
@@ -51,6 +52,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	sub := map[string]func(context.Context, []string, io.Writer, io.Writer) int{
 		"build": runBuild, "run": runRun, "scores": runScores, "table": runTable, "selfcheck": runSelfcheck,
+		"compare": runCompare,
 	}[args[0]]
 	if sub == nil {
 		fmt.Fprintf(stderr, "songbird eval: unknown subcommand %q\n\n%s", args[0], usage)
