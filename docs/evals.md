@@ -50,7 +50,16 @@ single search for its subject answers it without reading code: some line in the 
 and the right option, and no line names the subject and a wrong one (in Go, an assertion such as
 `var _ Store = (*memStore)(nil)` is the usual case). `eval build` counts them under
 `research (loop mode): one search for the subject answers it`. Other questions still need the model to find
-the subject, read the candidates and decide; the options name each function's file, as a person asking would.
+the subject, read the candidates and decide.
+
+**Options that name files.** The one-shot option labels name each function's file (`` `walkList` in
+src/walk.mjs ``). On the prototype, 22 of 40 questions could be answered from that alone: the right option was
+the only one in the file the question names. `eval build` counts them under
+`research (one-shot, kept): the option labels' file names give the answer`; they are kept so one-shot scores
+stay comparable with earlier runs. Loop-mode options are bare names, so the model has to find each one.
+
+Each loop attempt's whole conversation is kept with its result (`transcript`, data directory only, never
+logged), so failures can be read.
 
 Tasks come from the committed tree at `HEAD`, never from uncommitted files. A task id derives from the
 commit, the unit, the seed and the kind; the same commit and seed give the same tasks. Each task goes to a
