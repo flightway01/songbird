@@ -96,9 +96,9 @@ func (s *Server) record(next http.Handler) http.Handler {
 		}
 		start := s.now()
 		rw := wrap(w, s.now)
-		endpoint := r.URL.Path
+		endpoint, path := r.URL.Path, ""
 		if !knownEndpoints[endpoint] {
-			endpoint = "other"
+			endpoint, path = "other", record.ClipPath(r.URL.Path)
 		}
 		rec := &record.Record{
 			Time:      start.UTC(),
@@ -106,6 +106,7 @@ func (s *Server) record(next http.Handler) http.Handler {
 			Protocol:  apierr.ProtocolFor(r.URL.Path).String(),
 			Method:    record.Clip(r.Method),
 			Endpoint:  endpoint,
+			Path:      path,
 		}
 		if r.Body != nil && r.Body != http.NoBody {
 			r.Body = countingReader{ReadCloser: r.Body, n: &rec.BytesIn}
@@ -243,7 +244,15 @@ var authFailures = []struct {
 func (s *Server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := record.From(r.Context())
+		addr := remoteKey(r.RemoteAddr)
+		if blocked, wait := s.authFail.blocked(addr); blocked {
+			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(wait.Seconds())))))
+			rec.SetError(record.ErrAuthThrottled)
+			apierr.WriteFor(w, r, apierr.RateLimited, "too many failed authentication attempts from this address; retry later")
+			return
+		}
 		deny := func(class string) {
+			s.authFail.fail(addr)
 			rec.SetError(class)
 			w.Header().Set("WWW-Authenticate", `Bearer realm="songbird"`)
 			apierr.WriteFor(w, r, apierr.Authentication, "invalid API key")

@@ -104,6 +104,12 @@ type Limits struct {
 	// BackendCooldown.
 	BackendFailures int      `yaml:"backend_failures"`
 	BackendCooldown Duration `yaml:"backend_cooldown"`
+	// AuthFailuresPerMinute is a token bucket per remote address for failed
+	// authentication: an address may fail this many times in a burst, refilled
+	// at this rate per minute. While its bucket is empty every request from
+	// it gets 429. 0 turns the throttle off. The address is the connection's
+	// own; forwarded-for headers are not trusted.
+	AuthFailuresPerMinute int `yaml:"auth_failures_per_minute"`
 }
 
 // Timeouts apply to backend calls and to the whole request.
@@ -127,6 +133,12 @@ type Backend struct {
 	// AnthropicVersion is sent as anthropic-version to an anthropic backend
 	// when the client sent none. Only valid on anthropic backends.
 	AnthropicVersion string `yaml:"anthropic_version"`
+	// ImageURLs says whether requests carrying image URLs (which the backend
+	// would fetch) may go to this backend: "allow" or "refuse". Inline image
+	// data is always allowed. Default refuse for where: own and rented, so
+	// a client cannot make a machine inside the network fetch an address;
+	// allow for frontier.
+	ImageURLs string `yaml:"image_urls"`
 
 	// Translation settings, used only when a client speaks the other
 	// protocol. On anthropic backends:
@@ -146,6 +158,11 @@ type Backend struct {
 	// StreamUsage asks for a final usage chunk on translated streams
 	// (stream_options.include_usage). Default true.
 	StreamUsage *bool `yaml:"stream_usage"`
+	// ReasoningEffort is "send" to pass an Anthropic-style client's effort
+	// as reasoning_effort, or "drop" to drop and list it. Some local servers
+	// refuse reasoning_effort for models that do not reason, so the default
+	// is drop for where: own and send otherwise.
+	ReasoningEffort string `yaml:"reasoning_effort"`
 }
 
 // Translation defaults.
@@ -155,7 +172,15 @@ const (
 	SamplingKeep       = "keep"
 	MaxTokensField     = "max_tokens"
 	MaxCompletionField = "max_completion_tokens"
+	ImageURLsAllow     = "allow"
+	ImageURLsRefuse    = "refuse"
+	EffortSend         = "send"
+	EffortDrop         = "drop"
 )
+
+// MaxKeyCacheTTL caps limits.key_cache_ttl: a revoked key must stop working
+// within a minute.
+const MaxKeyCacheTTL = Duration(time.Minute)
 
 // WantsStreamUsage reports whether translated streams ask for usage.
 func (b Backend) WantsStreamUsage() bool { return b.StreamUsage == nil || *b.StreamUsage }
@@ -235,6 +260,7 @@ func Default() *Config {
 			MaxResponseBytes:        64 << 20,
 			BackendFailures:         3,
 			BackendCooldown:         Duration(30 * time.Second),
+			AuthFailuresPerMinute:   30,
 		},
 		Timeouts: Timeouts{
 			Connect:    Duration(10 * time.Second),

@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +59,8 @@ type requestFixture struct {
 	In       json.RawMessage `json:"in"`
 	Want     json.RawMessage `json:"want"`
 	Adjusted []string        `json:"adjusted"`
+	// NoRoundTrip says why the round trip does not apply, if it does not.
+	NoRoundTrip string `json:"no_round_trip,omitempty"`
 }
 
 func translateRequest(client string, body []byte, model string, o Options) (*Request, error) {
@@ -343,6 +347,9 @@ func TestRoundTrip(t *testing.T) {
 			if err := json.Unmarshal(raw, &fx); err != nil {
 				t.Fatal(err)
 			}
+			if fx.NoRoundTrip != "" {
+				t.Skip(fx.NoRoundTrip)
+			}
 			o := fx.Options
 			if o.DefaultMaxTokens == 0 {
 				o.DefaultMaxTokens = 100
@@ -365,7 +372,8 @@ func TestRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatalf("second trip refused: %v", err)
 			}
-			if !sameJSON(t, again.Body, there.Body) {
+			// metadata is dropped on purpose toward OpenAI-style backends.
+			if !sameJSON(t, withoutKey(again.Body, "metadata"), withoutKey(there.Body, "metadata")) {
 				t.Errorf("meaning changed:\nfirst  %s\nsecond %s", there.Body, again.Body)
 			}
 		})
@@ -436,10 +444,107 @@ func TestBadResponses(t *testing.T) {
 }
 
 func TestMergeAdjusted(t *testing.T) {
-	if got := MergeAdjusted([]string{"b", "a"}, nil, []string{"a", "c"}); !reflect.DeepEqual(got, []string{"a", "b", "c"}) {
+	if got := MergeAdjusted([]string{"top_k", "seed"}, nil, []string{"seed", "made-up"}); !reflect.DeepEqual(got, []string{"seed", "top_k", "unknown_field"}) {
 		t.Errorf("%v", got)
 	}
 	if MergeAdjusted() != nil {
 		t.Error("empty merge")
+	}
+}
+
+func TestToolReorderBound(t *testing.T) {
+	t.Parallel()
+	chunk := func(idx int, name, args string) Event {
+		fn := map[string]any{"arguments": args}
+		if name != "" {
+			fn["name"] = name
+		}
+		b, _ := json.Marshal(map[string]any{"id": "x", "model": "m", "choices": []any{map[string]any{"index": 0,
+			"delta": map[string]any{"tool_calls": []any{map[string]any{"index": idx, "function": fn}}}}}})
+		return Event{Data: b}
+	}
+	s := NewToAnthropicStream()
+	s.MaxToolBuffer = 16
+	s.Event(chunk(0, "a", "{"))
+	s.Event(chunk(1, "b", "{\"k\":\""))
+	out := s.Event(chunk(1, "", strings.Repeat("z", 20)))
+	if !s.Failed() || !strings.Contains(string(out), "reorder buffer") {
+		t.Errorf("over the bound: failed=%v %s", s.Failed(), out)
+	}
+	// Arguments for a call whose block text has already closed cannot be sent.
+	s = NewToAnthropicStream()
+	s.Event(chunk(0, "a", "{"))
+	s.Event(Event{Data: []byte(`{"choices":[{"index":0,"delta":{"content":"hi"}}]}`)})
+	out = s.Event(chunk(0, "", "}"))
+	if !s.Failed() || !strings.Contains(string(out), "after its block had ended") {
+		t.Errorf("late arguments: %s", out)
+	}
+	var j jsonEnd
+	for _, part := range []string{` {"a":"}\"`, `]","b":[1,{}]`, `}`} {
+		if j.complete() {
+			t.Fatal("complete too early")
+		}
+		j.feed(part)
+	}
+	if !j.complete() {
+		t.Error("not complete")
+	}
+	j.feed("{")
+	if j.complete() {
+		t.Error("a second value should spoil it")
+	}
+	var bare jsonEnd
+	if bare.feed("12"); bare.complete() {
+		t.Error("a bare number is not an object")
+	}
+}
+
+func TestEstimateAllocationBounded(t *testing.T) {
+	// A body packed with image-shaped objects must not cost memory per image.
+	unit := `{"type":"base64","data":0},`
+	body := []byte(`{"messages":[` + strings.Repeat(unit, (1<<20)/len(unit)) + `{}]}`)
+	images := int64((1 << 20) / len(unit))
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	n := EstimateTokens(body)
+	runtime.ReadMemStats(&after)
+	if got := after.TotalAlloc - before.TotalAlloc; got > uint64(len(body)) {
+		t.Errorf("estimate allocated %d bytes for a %d-byte body", got, len(body))
+	}
+	if n < images*imageTokens {
+		t.Errorf("estimate %d does not count %d images", n, images)
+	}
+	// Deep nesting falls back to the raw size rather than growing a stack.
+	deep := []byte(strings.Repeat("[", 10000) + strings.Repeat("]", 10000))
+	if EstimateTokens(deep) != int64(len(deep)+3)/4 {
+		t.Error("deep body not estimated from its size")
+	}
+	two := `{"a":[{"type":"base64","data":"` + strings.Repeat("Q", 8000) + `"},{"type":"base64","data":"x\"y"}]}`
+	if got := EstimateTokens([]byte(two)); got < 2*imageTokens || got > 2*imageTokens+20 {
+		t.Errorf("two images: %d", got)
+	}
+}
+
+func withoutKey(b []byte, k string) []byte {
+	var m map[string]any
+	if json.Unmarshal(b, &m) != nil {
+		return b
+	}
+	delete(m, k)
+	out, _ := json.Marshal(m)
+	return out
+}
+
+func TestDropEffort(t *testing.T) {
+	t.Parallel()
+	in := []byte(`{"model":"x","max_tokens":5,"output_config":{"effort":"high"},"messages":[{"role":"user","content":"hi"}]}`)
+	r, err := AnthropicToOpenAI(in, "m", Options{DropEffort: true})
+	if err != nil || strings.Contains(string(r.Body), "reasoning_effort") || !slices.Contains(r.Adjusted, "output_config.effort") {
+		t.Errorf("drop: %s %v %v", r.Body, r.Adjusted, err)
+	}
+	r, _ = AnthropicToOpenAI(in, "m", Options{})
+	if !strings.Contains(string(r.Body), `"reasoning_effort":"high"`) {
+		t.Errorf("send: %s", r.Body)
 	}
 }

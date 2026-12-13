@@ -23,6 +23,12 @@ var (
 func (c *Config) normalize() {
 	for i := range c.Backends {
 		b := &c.Backends[i]
+		if b.ImageURLs == "" {
+			b.ImageURLs = ImageURLsRefuse
+			if b.Where == WhereFrontier {
+				b.ImageURLs = ImageURLsAllow
+			}
+		}
 		switch b.Kind {
 		case KindAnthropic:
 			if b.AnthropicVersion == "" {
@@ -37,6 +43,12 @@ func (c *Config) normalize() {
 		case KindOpenAI:
 			if b.MaxTokensField == "" {
 				b.MaxTokensField = MaxTokensField
+			}
+			if b.ReasoningEffort == "" {
+				b.ReasoningEffort = EffortSend
+				if b.Where == WhereOwn {
+					b.ReasoningEffort = EffortDrop
+				}
 			}
 		}
 	}
@@ -112,8 +124,14 @@ func (c *Config) Validate() Errors {
 	if c.Limits.BackendCooldown < 0 {
 		add("limits.backend_cooldown", "must not be negative")
 	}
+	if c.Limits.AuthFailuresPerMinute < 0 {
+		add("limits.auth_failures_per_minute", "must not be negative (0 turns the throttle off)")
+	}
 	if c.Limits.KeyCacheTTL < 0 {
 		add("limits.key_cache_ttl", "must not be negative (0 turns the cache off)")
+	}
+	if c.Limits.KeyCacheTTL > MaxKeyCacheTTL {
+		add("limits.key_cache_ttl", "must be at most 1m, so a revoked key stops working within a minute")
 	}
 
 	// timeouts
@@ -200,6 +218,9 @@ func (c *Config) Validate() Errors {
 		if onlyFor("default_max_tokens", KindAnthropic, b.DefaultMaxTokens != 0) && b.DefaultMaxTokens < 0 {
 			add(p+".default_max_tokens", "must be positive")
 		}
+		if b.ImageURLs != ImageURLsAllow && b.ImageURLs != ImageURLsRefuse {
+			add(p+".image_urls", "must be allow or refuse, got %q", b.ImageURLs)
+		}
 		if onlyFor("sampling", KindAnthropic, b.Sampling != "") && b.Sampling != SamplingDrop && b.Sampling != SamplingKeep {
 			add(p+".sampling", "must be drop or keep, got %q", b.Sampling)
 		}
@@ -207,6 +228,9 @@ func (c *Config) Validate() Errors {
 			add(p+".max_tokens_field", "must be max_tokens or max_completion_tokens, got %q", b.MaxTokensField)
 		}
 		onlyFor("stream_usage", KindOpenAI, b.StreamUsage != nil)
+		if onlyFor("reasoning_effort", KindOpenAI, b.ReasoningEffort != "") && b.ReasoningEffort != EffortSend && b.ReasoningEffort != EffortDrop {
+			add(p+".reasoning_effort", "must be send or drop, got %q", b.ReasoningEffort)
+		}
 		if b.CredentialEnv != "" && b.CredentialFile != "" {
 			add(p, "set credential_env or credential_file, not both")
 		}
@@ -233,6 +257,9 @@ func (c *Config) Validate() Errors {
 			} else {
 				rseen[r.Name] = i
 			}
+		}
+		if msg := modelPatternProblem(r.Match.Model); msg != "" {
+			add(p+".match.model", "%s, got %q", msg, r.Match.Model)
 		}
 		if r.Match.Task != "" && !slices.Contains(Tasks, r.Match.Task) {
 			add(p+".match.task", "must be empty, build, verify or research, got %q", r.Match.Task)

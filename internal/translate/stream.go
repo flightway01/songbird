@@ -2,6 +2,7 @@ package translate
 
 import (
 	"bytes"
+	"fmt"
 	"time"
 )
 
@@ -21,6 +22,10 @@ type StreamTranslator interface {
 
 // streamIncomplete is the message sent when a backend stream stops early.
 const streamIncomplete = "the backend stream ended before the message was complete"
+
+// badEvent is the message sent when a backend stream event is not a JSON
+// object: the stream is broken, and a half answer must not look whole.
+const badEvent = "the backend sent a stream event that is not valid JSON; the answer is incomplete"
 
 // ToOpenAIStream translates an Anthropic-style Messages stream into
 // OpenAI-style chat completion chunks ending in "data: [DONE]".
@@ -65,9 +70,12 @@ func (s *ToOpenAIStream) Event(ev Event) []byte {
 	if ev.Comment {
 		return []byte(": keep-alive\n\n")
 	}
+	if len(bytes.TrimSpace(ev.Data)) == 0 {
+		return nil // an event with no data carries nothing to translate
+	}
 	in, err := decodeObject(ev.Data)
 	if err != nil {
-		return nil // not an event this protocol defines
+		return s.fail(502, badEvent)
 	}
 	switch t, _ := asString(in["type"]); t {
 	case "message_start":
@@ -183,6 +191,10 @@ func (s *ToOpenAIStream) Adjusted() []string { return s.adj.list() }
 // start, deltas and stop, message_delta with the stop reason and usage, and
 // message_stop. Every frame carries an event: line.
 type ToAnthropicStream struct {
+	// MaxToolBuffer bounds held tool-call arguments; DefaultMaxToolBuffer
+	// when 0.
+	MaxToolBuffer int
+
 	started, done, failed bool
 	id, model             string
 	open                  int64 // index of the open content block, -1 when none
@@ -190,6 +202,8 @@ type ToAnthropicStream struct {
 	openTool              int64 // OpenAI tool index of the open block
 	next                  int64
 	tools                 map[int64]*toolState
+	order                 []int64 // tool indexes in order of first appearance
+	held                  int     // argument bytes held for calls not yet started
 	finish                string
 	usage                 Usage
 	adj                   adjusted
@@ -197,10 +211,64 @@ type ToAnthropicStream struct {
 
 type toolState struct {
 	id, name string
-	args     bytes.Buffer // arguments seen before the block could start
+	args     bytes.Buffer // arguments held until the block can start
+	scan     jsonEnd      // whether the arguments so far are a complete value
 	started  bool
 	closed   bool
 }
+
+// DefaultMaxToolBuffer bounds the tool-call arguments a ToAnthropicStream
+// holds while reordering interleaved parallel calls.
+const DefaultMaxToolBuffer = 8 << 20
+
+// jsonEnd follows a stream of JSON text just far enough to tell when a
+// top-level object or array has closed. It keeps no text.
+type jsonEnd struct {
+	depth            int
+	began, done, bad bool
+	inStr, esc       bool
+}
+
+func (j *jsonEnd) feed(s string) {
+	for i := 0; i < len(s) && !j.bad; i++ {
+		c := s[i]
+		if j.inStr {
+			switch {
+			case j.esc:
+				j.esc = false
+			case c == '\\':
+				j.esc = true
+			case c == '"':
+				j.inStr = false
+			}
+			continue
+		}
+		switch c {
+		case ' ', '\t', '\n', '\r':
+		case '{', '[':
+			if j.done {
+				j.bad = true
+			}
+			j.began = true
+			j.depth++
+		case '}', ']':
+			j.depth--
+			if j.depth == 0 {
+				j.done = true
+			} else if j.depth < 0 {
+				j.bad = true
+			}
+		case '"':
+			j.inStr = true
+		default:
+			if !j.began {
+				j.bad = true // not an object or array; never call it complete
+			}
+		}
+	}
+}
+
+func (j *jsonEnd) complete() bool { return j.done && !j.bad && !j.inStr }
 
 // NewToAnthropicStream returns a translator for an Anthropic-style client.
 func NewToAnthropicStream() *ToAnthropicStream {
@@ -264,9 +332,12 @@ func (s *ToAnthropicStream) Event(ev Event) []byte {
 	if bytes.Equal(bytes.TrimSpace(ev.Data), []byte("[DONE]")) {
 		return s.complete()
 	}
+	if len(bytes.TrimSpace(ev.Data)) == 0 {
+		return nil
+	}
 	in, err := decodeObject(ev.Data)
 	if err != nil {
-		return nil
+		return s.fail(502, badEvent)
 	}
 	if e := in["error"]; e != nil {
 		msg, _ := errorMessage(ev.Data, 500)
@@ -318,8 +389,15 @@ func (s *ToAnthropicStream) Event(ev Event) []byte {
 	return out
 }
 
-// toolDelta handles one tool call delta. A call's block starts once its name
-// is known; arguments that arrive before that are held and sent with it.
+// toolDelta handles one tool call delta.
+//
+// An Anthropic-style client needs each tool call as one block: start, its
+// argument deltas, stop. An OpenAI-style backend may interleave the
+// arguments of parallel calls. So one call streams live at a time; a call
+// that shows up while another is still open is held, and goes live once
+// the open call's arguments form a complete JSON value (or at the end of
+// the stream). Held arguments are bounded by MaxToolBuffer; going over is
+// an error frame.
 func (s *ToAnthropicStream) toolDelta(c any, pos int) ([]byte, bool) {
 	co, _ := asObject(c)
 	idx, ok := asInt(co["index"])
@@ -330,6 +408,7 @@ func (s *ToAnthropicStream) toolDelta(c any, pos int) ([]byte, bool) {
 	if t == nil {
 		t = &toolState{}
 		s.tools[idx] = t
+		s.order = append(s.order, idx)
 	}
 	if id, _ := asString(co["id"]); id != "" && t.id == "" {
 		t.id = id
@@ -339,24 +418,60 @@ func (s *ToAnthropicStream) toolDelta(c any, pos int) ([]byte, bool) {
 		t.name = name
 	}
 	args, _ := asString(fn["arguments"])
-	var out []byte
-	if !t.started {
-		t.args.WriteString(args)
-		if t.name == "" {
-			return nil, false
+	t.scan.feed(args)
+	switch {
+	case t.closed:
+		if args != "" {
+			return s.fail(502, "the backend sent more arguments for a tool call after its block had ended"), true
 		}
-		out = s.startTool(idx, t)
-		return out, false
-	}
-	if args == "" {
 		return nil, false
+	case t.started:
+		if args == "" {
+			return s.advance(), false
+		}
+		return append(event("content_block_delta", map[string]any{
+			"index": num(s.open), "delta": map[string]any{"type": "input_json_delta", "partial_json": args},
+		}), s.advance()...), false
 	}
-	if t.closed || s.openKind != "tool" || s.openTool != idx {
-		return s.fail(502, "the backend interleaved the arguments of parallel tool calls"), true
+	t.args.WriteString(args)
+	s.held += len(args)
+	if s.held > s.maxHeld() {
+		return s.fail(502, fmt.Sprintf("the backend interleaved parallel tool calls beyond the %d-byte reorder buffer", s.maxHeld())), true
 	}
-	return event("content_block_delta", map[string]any{
-		"index": num(s.open), "delta": map[string]any{"type": "input_json_delta", "partial_json": args},
-	}), false
+	return s.advance(), false
+}
+
+func (s *ToAnthropicStream) maxHeld() int {
+	if s.MaxToolBuffer > 0 {
+		return s.MaxToolBuffer
+	}
+	return DefaultMaxToolBuffer
+}
+
+// advance starts held tool calls, in the order they first appeared, for as
+// long as no tool call is open with incomplete arguments.
+func (s *ToAnthropicStream) advance() []byte {
+	var out []byte
+	for {
+		if s.openKind == "tool" && !s.tools[s.openTool].scan.complete() {
+			return out
+		}
+		idx, t := s.nextHeld()
+		if t == nil {
+			return out
+		}
+		out = append(out, s.startTool(idx, t)...)
+	}
+}
+
+// nextHeld returns the first tool call not yet started whose name is known.
+func (s *ToAnthropicStream) nextHeld() (int64, *toolState) {
+	for _, idx := range s.order {
+		if t := s.tools[idx]; !t.started && t.name != "" {
+			return idx, t
+		}
+	}
+	return 0, nil
 }
 
 func (s *ToAnthropicStream) startTool(idx int64, t *toolState) []byte {
@@ -370,7 +485,8 @@ func (s *ToAnthropicStream) startTool(idx int64, t *toolState) []byte {
 		out = append(out, event("content_block_delta", map[string]any{
 			"index": num(s.open), "delta": map[string]any{"type": "input_json_delta", "partial_json": t.args.String()},
 		})...)
-		t.args.Reset()
+		s.held -= t.args.Len()
+		t.args = bytes.Buffer{}
 	}
 	return out
 }
@@ -381,9 +497,13 @@ func (s *ToAnthropicStream) complete() []byte {
 		out = s.start("", "")
 	}
 	for _, t := range s.tools {
-		if !t.started {
+		if !t.started && t.name == "" {
 			return append(out, s.fail(502, "the backend sent a tool call without a name")...)
 		}
+	}
+	// Held calls go out now, each as a whole block, in order of appearance.
+	for idx, t := s.nextHeld(); t != nil; idx, t = s.nextHeld() {
+		out = append(out, s.startTool(idx, t)...)
 	}
 	out = append(out, s.closeBlock()...)
 	stop := stopReason(s.finish)

@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync/atomic"
-	"time"
+	"unicode"
 
 	"github.com/flightway01/songbird/internal/backend"
 	"github.com/flightway01/songbird/internal/config"
@@ -48,6 +48,11 @@ const (
 	errTooLarge       = "backend_response_too_large"
 	errStreamIdle     = "stream_idle_timeout"
 	errStreamBroken   = "backend_stream_error"
+	errRepoLocked     = "repo_locked"
+	// errBackendAuth: the backend refused the gateway's own credential.
+	errBackendAuth = "backend_auth_refused"
+	// errBackendStatus: the backend answered with an error status.
+	errBackendStatus  = "backend_error"
 	errRefused        = "translation_refused"
 	errUntranslatable = "backend_response_untranslatable"
 )
@@ -93,6 +98,11 @@ func (h *relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	key, _ := KeyFrom(r.Context())
 	repo := r.Header.Get(HeaderRepo)
+	if key.RepoLocked && repo != "" && repo != key.DefaultRepo {
+		rec.Repo = record.Clip(key.DefaultRepo)
+		h.fail(w, r, errRepoLocked, apierr.Permission, "this key is locked to its own repo; x-songbird-repo names another")
+		return
+	}
 	if repo == "" {
 		repo = key.DefaultRepo
 	}
@@ -188,7 +198,12 @@ type prepared struct {
 // prepare builds the request for target t. A target of the client's own
 // protocol gets the client's bytes with only the model changed; any other
 // is translated, which may refuse.
-func (h *relay) prepare(t routing.Target, body *backend.Body) (prepared, error) {
+func (h *relay) prepare(t routing.Target, body *backend.Body, hdr http.Header) (prepared, error) {
+	if t.Backend.ImageURLs != config.ImageURLsAllow {
+		if f := translate.ImageURLField(h.protocol.String(), body.Raw()); f != "" {
+			return prepared{}, &translate.Refusal{Field: f, Reason: "images given by URL are not sent to this backend (image_urls: refuse); send the image data inline"}
+		}
+	}
 	if t.Backend.Kind == h.protocol.String() {
 		return prepared{ep: h.endpoint, payload: body.WithModel(t.Model)}, nil
 	}
@@ -204,6 +219,11 @@ func (h *relay) prepare(t routing.Target, body *backend.Body) (prepared, error) 
 	if err != nil {
 		return prepared{}, err
 	}
+	// Beta flags select vendor-side features; an OpenAI-style backend never
+	// sees them. Dropped and listed.
+	if hdr.Get("Anthropic-Beta") != "" {
+		tr.Adjusted = translate.MergeAdjusted(tr.Adjusted, []string{"anthropic_beta"})
+	}
 	return prepared{ep: backend.ChatCompletions, payload: tr.Body, tr: tr}, nil
 }
 
@@ -213,6 +233,7 @@ func translateOptions(b config.Backend) translate.Options {
 		KeepSampling:     b.Sampling == config.SamplingKeep,
 		MaxTokensField:   b.MaxTokensField,
 		StreamUsage:      b.WantsStreamUsage(),
+		DropEffort:       b.ReasoningEffort == config.EffortDrop,
 	}
 	if o.DefaultMaxTokens <= 0 {
 		o.DefaultMaxTokens = config.DefaultMaxTokens
@@ -244,18 +265,20 @@ func (h *relay) attempt(w http.ResponseWriter, r *http.Request, dec routing.Deci
 			h.estimate(w, r, body)
 			return
 		}
-		p, err := h.prepare(t, body)
+		p, err := h.prepare(t, body, r.Header)
 		if err != nil {
 			ref, ok := translate.IsRefusal(err)
 			if !ok {
 				ref = &translate.Refusal{Field: "body", Reason: err.Error()}
 			}
-			msg := fmt.Sprintf("%s (the route leads to %s, an %s-style backend, and this cannot be translated faithfully)", ref.Error(), t.Name(), t.Backend.Kind)
+			// The client may see its own field named, made safe; the record
+			// gets fixed words only.
+			msg := fmt.Sprintf("%s (the route leads to %s, an %s-style backend, which cannot take this request as it is)", clientText(ref.Error()), t.Name(), t.Backend.Kind)
 			if refusal == "" {
 				refusal = msg
 			}
 			refused++
-			failed = append(failed, fmt.Sprintf("%s cannot take this request (%s)", t.Name(), ref.Field))
+			failed = append(failed, fmt.Sprintf("%s cannot take this request (a part of it cannot be translated)", t.Name()))
 			fellFrom = append(fellFrom, t.Backend.ID)
 			continue
 		}
@@ -284,7 +307,11 @@ func (h *relay) attempt(w http.ResponseWriter, r *http.Request, dec routing.Deci
 			continue
 		}
 		unavailable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
-		h.s.backends.Report(t.Backend.ID, !unavailable)
+		// A stream is judged when it ends (see pass and streamTranslated), so
+		// a backend that breaks mid-stream is rested like one that is down.
+		if streams := resp.StatusCode < 300 && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream"); !streams {
+			h.s.backends.Report(t.Backend.ID, !unavailable)
+		}
 		if unavailable && i < len(targets)-1 {
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 			resp.Body.Close()
@@ -341,7 +368,7 @@ func (h *relay) pass(w http.ResponseWriter, r *http.Request, resp *http.Response
 	rec.BackendStatus = resp.StatusCode
 	backend.CopyResponseHeaders(w.Header(), resp.Header)
 
-	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+	if resp.StatusCode >= 400 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		limit := h.s.cfg.Limits.MaxResponseBytes
 		data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		if err != nil {
@@ -357,57 +384,137 @@ func (h *relay) pass(w http.ResponseWriter, r *http.Request, resp *http.Response
 			h.fail(w, r, errTooLarge, apierr.BadGateway, fmt.Sprintf("backend response is larger than %d bytes", limit))
 			return
 		}
+		if resp.StatusCode >= 400 {
+			h.backendError(w, r, resp.StatusCode, t, data, false)
+			return
+		}
 		u := backend.UsageFromBody(data)
-		rec.TokensIn, rec.TokensOut, rec.CacheRead, rec.CacheWrite = u.In, u.Out, u.CacheRead, u.CacheWrite
+		setTokens(rec, u.In, u.Out, u.CacheRead, u.CacheWrite)
 		w.WriteHeader(resp.StatusCode)
 		w.Write(data)
 		return
 	}
 
 	rec.Streaming = true
-	rc := http.NewResponseController(w)
+	out := newStreamOut(w, h.s.cfg.Timeouts.StreamIdle.D(), rec, cancel)
 	w.WriteHeader(resp.StatusCode)
-	rc.Flush()
-	idle := h.s.cfg.Timeouts.StreamIdle.D()
+	out.rc.Flush()
 	var idleFired atomic.Bool
-	timer := time.AfterFunc(idle, func() { idleFired.Store(true); cancel() })
+	timer := out.idleTimer(&idleFired)
 	defer timer.Stop()
 	var sniff backend.StreamSniffer
+	defer func() { setTokens(rec, sniff.In, sniff.Out, sniff.CacheRead, sniff.CacheWrite) }()
+	isSSE := strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")
 	buf := make([]byte, streamBufSize)
 	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
-			timer.Reset(idle)
-			if _, werr := w.Write(buf[:n]); werr != nil {
-				cancel()
-				rec.SetError(record.ErrClientClosed)
-				break
-			}
-			if ferr := rc.Flush(); ferr != nil {
-				cancel()
-				rec.SetError(record.ErrClientClosed)
-				break
+			timer.Reset(out.idle)
+			if !out.write(buf[:n]) {
+				out.end()
+				return
 			}
 			sniff.Write(buf[:n])
 		}
 		if err == io.EOF {
-			break
+			// A stream counts as a success for the backend only once it is whole.
+			h.s.backends.Report(t.Backend.ID, true)
+			out.end()
+			return
 		}
 		if err != nil {
-			switch {
-			case errors.Is(r.Context().Err(), context.Canceled):
-				rec.SetError(record.ErrClientClosed)
-			case r.Context().Err() != nil:
-				rec.SetError(record.ErrTimeout)
-			case idleFired.Load():
-				rec.SetError(errStreamIdle)
-				h.s.backends.Report(t.Backend.ID, false)
-			default:
-				rec.SetError(errStreamBroken)
-				h.s.backends.Report(t.Backend.ID, false)
+			if !h.streamFailed(r, t, out, &idleFired) {
+				out.end()
+				return
 			}
-			break
+			var frame []byte
+			if isSSE {
+				frame = errorFrame(h.protocol, apierr.BadGateway, fmt.Sprintf("the stream from backend %s broke off; the answer is incomplete", t.Backend.ID), rec.RequestID)
+			}
+			out.abort(frame)
 		}
 	}
-	rec.TokensIn, rec.TokensOut, rec.CacheRead, rec.CacheWrite = sniff.In, sniff.Out, sniff.CacheRead, sniff.CacheWrite
+}
+
+// streamFailed classifies a read error on a backend stream and records it.
+// It reports true when the backend is at fault, after marking it failed;
+// false when the client went away, stalled, or the request ran out of time.
+func (h *relay) streamFailed(r *http.Request, t routing.Target, out *streamOut, idleFired *atomic.Bool) bool {
+	rec := out.rec
+	switch {
+	case out.gone:
+		return false
+	case errors.Is(r.Context().Err(), context.Canceled) && !idleFired.Load():
+		rec.SetError(record.ErrClientClosed)
+		return false
+	case r.Context().Err() != nil && !idleFired.Load():
+		rec.SetError(record.ErrTimeout)
+		return false
+	case idleFired.Load():
+		rec.SetError(errStreamIdle)
+	default:
+		rec.SetError(errStreamBroken)
+	}
+	h.s.backends.Report(t.Backend.ID, false)
+	return true
+}
+
+// maxClientText caps client-derived text echoed in an error message.
+const maxClientText = 300
+
+// clientText makes text that may hold a client's own field names fit to
+// send back in an error: control and formatting characters become '?', and
+// it is clipped.
+func clientText(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if b.Len() >= maxClientText {
+			b.WriteString("...")
+			break
+		}
+		if unicode.IsPrint(r) {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('?')
+		}
+	}
+	return b.String()
+}
+
+// backendError answers for a backend's error. A 401 or 403 is about the
+// gateway's own credential, not the client: the client gets a 502 made
+// here, and the server log gets the status (never the body, which may echo
+// the credential). Any other error goes to the client only if its body has
+// the backend kind's documented error shape (translated when the protocols
+// differ); otherwise the client gets an error made here with the same
+// status. Either way the response is JSON with nosniff, never the backend's
+// own content type.
+func (h *relay) backendError(w http.ResponseWriter, r *http.Request, status int, t routing.Target, data []byte, translated bool) {
+	rec := record.From(r.Context())
+	hd := w.Header()
+	hd.Set("Content-Type", "application/json")
+	hd.Set("X-Content-Type-Options", "nosniff")
+	hd.Del("Content-Length")
+	hd.Del("Content-Encoding")
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		h.s.logger.Error("backend refused the gateway's credential", "request_id", rec.RequestID,
+			"backend", t.Backend.ID, "status", status)
+		h.fail(w, r, errBackendAuth, apierr.BadGateway,
+			fmt.Sprintf("backend %s refused the gateway's credential; the gateway's operator must fix its configuration", t.Backend.ID))
+		return
+	}
+	rec.SetError(errBackendStatus)
+	if !translate.IsErrorBody(t.Backend.Kind, data) {
+		data = []byte(fmt.Sprintf(`{"error":{"message":"backend %s answered %d without a recognisable error body"}}`, t.Backend.ID, status))
+		translated = true // reshape the body made here into the client's protocol
+	}
+	if translated {
+		if h.protocol == apierr.OpenAI {
+			data = translate.ErrorToOpenAI(status, data)
+		} else {
+			data = translate.ErrorToAnthropic(status, data, RequestIDFrom(r.Context()))
+		}
+	}
+	w.WriteHeader(status)
+	w.Write(data)
 }

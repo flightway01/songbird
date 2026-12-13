@@ -242,11 +242,29 @@ func CopyResponseHeaders(dst, src http.Header) {
 		}
 	}
 	for _, k := range []string{"Request-Id", "X-Request-Id"} {
-		if v := src.Get(k); v != "" {
+		if v := upstreamID(src.Get(k)); v != "" {
 			dst.Set(UpstreamRequestIDHeader, v)
 			break
 		}
 	}
+}
+
+// maxUpstreamID caps a backend's request id passed to the client.
+const maxUpstreamID = 128
+
+// upstreamID keeps a backend request id only if it is plain: letters,
+// digits and - _ . : at most 128 of them. Anything else is dropped whole.
+func upstreamID(v string) string {
+	if len(v) > maxUpstreamID {
+		return ""
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == ':') {
+			return ""
+		}
+	}
+	return v
 }
 
 // health tracks consecutive availability failures per backend.

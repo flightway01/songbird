@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"github.com/flightway01/songbird/internal/backend"
+	"github.com/flightway01/songbird/internal/config"
 	"github.com/flightway01/songbird/internal/gateway/apierr"
 	"github.com/flightway01/songbird/internal/record"
 	"github.com/flightway01/songbird/internal/routing"
@@ -41,7 +41,25 @@ func (h *relay) estimate(w http.ResponseWriter, r *http.Request, body *backend.B
 }
 
 func usageToRecord(rec *record.Record, u translate.Usage) {
-	rec.TokensIn, rec.TokensOut, rec.CacheRead, rec.CacheWrite = u.In, u.Out, u.CacheRead, u.CacheWrite
+	setTokens(rec, u.In, u.Out, u.CacheRead, u.CacheWrite)
+}
+
+// setTokens fills the record's token counts so that tokens_in means one
+// thing for every backend: all input tokens, cached ones included. An
+// OpenAI-style backend's prompt tokens already include cached tokens; an
+// Anthropic-style backend reports uncached input apart from cache reads and
+// writes, so those are added. rec.BackendKind must be set first.
+func setTokens(rec *record.Record, in, out, cacheRead, cacheWrite *int64) {
+	if in != nil && rec.BackendKind == config.KindAnthropic {
+		total := *in
+		for _, c := range []*int64{cacheRead, cacheWrite} {
+			if c != nil {
+				total += *c
+			}
+		}
+		in = &total
+	}
+	rec.TokensIn, rec.TokensOut, rec.CacheRead, rec.CacheWrite = in, out, cacheRead, cacheWrite
 }
 
 // passTranslated relays an answer from a backend of the other protocol,
@@ -82,15 +100,7 @@ func (h *relay) passTranslated(w http.ResponseWriter, r *http.Request, resp *htt
 
 	if resp.StatusCode >= 300 {
 		// A backend error keeps its status and message, in the client's shape.
-		var out []byte
-		if h.protocol == apierr.OpenAI {
-			out = translate.ErrorToOpenAI(resp.StatusCode, data)
-		} else {
-			id := RequestIDFrom(r.Context())
-			out = translate.ErrorToAnthropic(resp.StatusCode, data, id)
-		}
-		w.WriteHeader(resp.StatusCode)
-		w.Write(out)
+		h.backendError(w, r, resp.StatusCode, t, data, true)
 		return
 	}
 
@@ -135,45 +145,54 @@ func (h *relay) streamTranslated(w http.ResponseWriter, r *http.Request, resp *h
 	hd := w.Header()
 	hd.Set("Content-Type", "text/event-stream")
 	hd.Set("Cache-Control", "no-cache")
-	rc := http.NewResponseController(w)
+	o := newStreamOut(w, h.s.cfg.Timeouts.StreamIdle.D(), rec, cancel)
 	w.WriteHeader(resp.StatusCode)
-	rc.Flush()
+	o.rc.Flush()
 
-	clientGone := false
-	write := func(b []byte) {
-		if len(b) == 0 || clientGone {
+	var idleFired atomic.Bool
+	timer := o.idleTimer(&idleFired)
+	defer timer.Stop()
+	// finish ends the stream: whole, it counts as a success for the backend;
+	// broken on the backend's side (an error event, an event that is not
+	// JSON, a stream cut short), the client gets an error event in its
+	// protocol and then a dropped connection, and the backend is marked
+	// failed.
+	finish := func(tail []byte) {
+		if !o.write(tail) || !st.Failed() {
+			if !o.gone {
+				h.s.backends.Report(t.Backend.ID, true)
+			}
+			o.end()
 			return
 		}
-		if _, err := w.Write(b); err != nil {
-			clientGone = true
-		} else if err := rc.Flush(); err != nil {
-			clientGone = true
-		}
-		if clientGone {
-			cancel()
-			rec.SetError(record.ErrClientClosed)
-		}
+		rec.SetError(errStreamBroken)
+		h.s.backends.Report(t.Backend.ID, false)
+		o.abort(nil)
 	}
-
-	idle := h.s.cfg.Timeouts.StreamIdle.D()
-	var idleFired atomic.Bool
-	timer := time.AfterFunc(idle, func() { idleFired.Store(true); cancel() })
-	defer timer.Stop()
 	parser := translate.Parser{Max: int(min(h.s.cfg.Limits.MaxResponseBytes, translate.DefaultMaxEvent))}
 	buf := make([]byte, streamBufSize)
 	var out []byte
-	for !clientGone {
+	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
-			timer.Reset(idle)
+			timer.Reset(o.idle)
 			out = out[:0]
 			for _, ev := range parser.Feed(buf[:n]) {
 				out = append(out, st.Event(ev)...)
 			}
-			write(out)
 			if parser.Err != nil {
+				// An event too large to hold: the stream cannot be followed.
 				rec.SetError(errStreamBroken)
-				write(st.Finish())
+				h.s.backends.Report(t.Backend.ID, false)
+				o.write(append(out, st.Finish()...))
+				o.abort(nil)
+			}
+			if !o.write(out) {
+				o.end()
+				return
+			}
+			if st.Failed() {
+				finish(nil)
 				return
 			}
 		}
@@ -182,26 +201,17 @@ func (h *relay) streamTranslated(w http.ResponseWriter, r *http.Request, resp *h
 			for _, ev := range parser.Close() {
 				out = append(out, st.Event(ev)...)
 			}
-			write(append(out, st.Finish()...))
+			finish(append(out, st.Finish()...))
 			return
 		}
 		if err != nil {
-			switch {
-			case errors.Is(r.Context().Err(), context.Canceled):
-				rec.SetError(record.ErrClientClosed)
+			if !h.streamFailed(r, t, o, &idleFired) {
+				o.end()
 				return
-			case r.Context().Err() != nil:
-				rec.SetError(record.ErrTimeout)
-			case idleFired.Load():
-				rec.SetError(errStreamIdle)
-				h.s.backends.Report(t.Backend.ID, false)
-			default:
-				rec.SetError(errStreamBroken)
-				h.s.backends.Report(t.Backend.ID, false)
 			}
 			// Tell the client in its own protocol that the stream broke.
-			write(st.Finish())
-			return
+			o.write(st.Finish())
+			o.abort(nil)
 		}
 	}
 }

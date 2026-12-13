@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"reflect"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -25,6 +26,9 @@ import (
 
 // MaxField is the longest value kept for a field copied from a request.
 const MaxField = 200
+
+// MaxPath caps the recorded path of a request to an unknown endpoint.
+const MaxPath = 128
 
 // Error classes used in the record. Later stages may add their own.
 const (
@@ -35,6 +39,7 @@ const (
 	ErrAuthRevoked     = "auth_revoked"
 	ErrAuthExpired     = "auth_expired"
 	ErrAuthStore       = "auth_store_unavailable"
+	ErrAuthThrottled   = "auth_throttled"
 	ErrBodyTooLarge    = "body_too_large"
 	ErrRateLimited     = "rate_limited"
 	ErrConcurrency     = "concurrency_limited"
@@ -44,8 +49,10 @@ const (
 	ErrBadRequest      = "bad_request"
 	ErrPanic           = "panic"
 	ErrClientClosed    = "client_closed"
-	ErrTimeout         = "timeout"
-	ErrInternal        = "internal"
+	// ErrClientStalled: the client stopped reading a stream for the idle time.
+	ErrClientStalled = "client_stalled"
+	ErrTimeout       = "timeout"
+	ErrInternal      = "internal"
 )
 
 // Relay modes.
@@ -57,24 +64,27 @@ const (
 
 // Record is one request. Field order is the order written.
 type Record struct {
-	Time         time.Time `json:"time"`
-	RequestID    string    `json:"request_id"`
-	KeyID        string    `json:"key_id,omitempty"`
-	Team         string    `json:"team,omitempty"`
-	Protocol     string    `json:"protocol,omitempty"`
-	Method       string    `json:"method"`
-	Endpoint     string    `json:"endpoint"`
-	Streaming    bool      `json:"streaming"`
-	ModelAsked   string    `json:"model_asked,omitempty"`
-	Repo         string    `json:"repo,omitempty"`
-	Task         string    `json:"task,omitempty"`
-	Rule         string    `json:"rule,omitempty"`
-	Backend      string    `json:"backend,omitempty"`
-	BackendKind  string    `json:"backend_kind,omitempty"`
-	Where        string    `json:"where,omitempty"`
-	Model        string    `json:"model,omitempty"`
-	Reason       string    `json:"reason,omitempty"`
-	FellBackFrom []string  `json:"fell_back_from,omitempty"`
+	Time      time.Time `json:"time"`
+	RequestID string    `json:"request_id"`
+	KeyID     string    `json:"key_id,omitempty"`
+	Team      string    `json:"team,omitempty"`
+	Protocol  string    `json:"protocol,omitempty"`
+	Method    string    `json:"method"`
+	Endpoint  string    `json:"endpoint"`
+	// Path is the request path when Endpoint is "other", without the query
+	// and clipped to MaxPath bytes, so compatibility problems can be seen.
+	Path         string   `json:"path,omitempty"`
+	Streaming    bool     `json:"streaming"`
+	ModelAsked   string   `json:"model_asked,omitempty"`
+	Repo         string   `json:"repo,omitempty"`
+	Task         string   `json:"task,omitempty"`
+	Rule         string   `json:"rule,omitempty"`
+	Backend      string   `json:"backend,omitempty"`
+	BackendKind  string   `json:"backend_kind,omitempty"`
+	Where        string   `json:"where,omitempty"`
+	Model        string   `json:"model,omitempty"`
+	Reason       string   `json:"reason,omitempty"`
+	FellBackFrom []string `json:"fell_back_from,omitempty"`
 	// RelayMode is how the answer was produced: passthrough, translated
 	// (the backend speaks the other protocol) or estimate (computed
 	// locally, no backend contacted).
@@ -86,22 +96,43 @@ type Record struct {
 	BackendStatus int    `json:"backend_status,omitempty"`
 	FirstByteMS   *int64 `json:"first_byte_ms,omitempty"`
 	TotalMS       int64  `json:"total_ms"`
-	TokensIn      *int64 `json:"tokens_in,omitempty"`
-	TokensOut     *int64 `json:"tokens_out,omitempty"`
-	CacheRead     *int64 `json:"tokens_cache_read,omitempty"`
-	CacheWrite    *int64 `json:"tokens_cache_write,omitempty"`
-	BytesIn       int64  `json:"bytes_in"`
-	BytesOut      int64  `json:"bytes_out"`
-	ErrorClass    string `json:"error_class,omitempty"`
+	// TokensIn is all input tokens, cached ones included, for every backend
+	// style; CacheRead and CacheWrite are the parts of it served from and
+	// written to the backend's cache.
+	TokensIn   *int64 `json:"tokens_in,omitempty"`
+	TokensOut  *int64 `json:"tokens_out,omitempty"`
+	CacheRead  *int64 `json:"tokens_cache_read,omitempty"`
+	CacheWrite *int64 `json:"tokens_cache_write,omitempty"`
+	BytesIn    int64  `json:"bytes_in"`
+	BytesOut   int64  `json:"bytes_out"`
+	ErrorClass string `json:"error_class,omitempty"`
+}
+
+// ClipPath clips an unknown request path to MaxPath bytes, replacing bytes
+// outside printable ASCII with '?'.
+func ClipPath(p string) string {
+	b := []byte(p[:min(len(p), MaxPath)])
+	for i, c := range b {
+		if c < 0x20 || c >= 0x7f {
+			b[i] = '?'
+		}
+	}
+	return string(b)
 }
 
 // Clip shortens a value copied from a request to MaxField bytes, on a rune
 // boundary.
-func Clip(s string) string {
-	if len(s) <= MaxField {
+func Clip(s string) string { return clipTo(s, MaxField) }
+
+// MaxReason caps the reason, which is longer than other fields because it
+// lists every target tried.
+const MaxReason = 2048
+
+func clipTo(s string, n int) string {
+	if len(s) <= n {
 		return s
 	}
-	s = s[:MaxField]
+	s = s[:n]
 	for len(s) > 0 && !utf8.ValidString(s) {
 		s = s[:len(s)-1]
 	}
@@ -157,6 +188,7 @@ func Open(dest string) (*Writer, error) {
 
 // Write writes one record as one line.
 func (w *Writer) Write(r *Record) error {
+	clipAll(r)
 	b, err := json.Marshal(r)
 	if err != nil {
 		return err
@@ -174,4 +206,28 @@ func (w *Writer) Close() error {
 		return nil
 	}
 	return w.c.Close()
+}
+
+// clipAll is the one clipping point every record passes on its way out:
+// every string field, and every string in a list, is clipped, whatever the
+// code that filled it did.
+func clipAll(r *Record) {
+	v := reflect.ValueOf(r).Elem()
+	for i := range v.NumField() {
+		f := v.Field(i)
+		n := MaxField
+		if v.Type().Field(i).Name == "Reason" {
+			n = MaxReason
+		}
+		switch f.Kind() {
+		case reflect.String:
+			f.SetString(clipTo(f.String(), n))
+		case reflect.Slice:
+			if f.Type().Elem().Kind() == reflect.String {
+				for j := range f.Len() {
+					f.Index(j).SetString(clipTo(f.Index(j).String(), n))
+				}
+			}
+		}
+	}
 }

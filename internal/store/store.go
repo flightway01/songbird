@@ -23,6 +23,7 @@ type Key struct {
 	Name        string
 	Team        string
 	DefaultRepo string
+	RepoLocked  bool // requests may not name another repo
 	Created     time.Time
 	Expires     time.Time
 	Revoked     time.Time

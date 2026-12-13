@@ -355,3 +355,22 @@ func TestEndpointPathsAndBackend(t *testing.T) {
 	}
 	s.Report("oa", true)
 }
+
+func TestUpstreamIDFiltered(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"req_011CabcXYZ":         "req_011CabcXYZ",
+		"a.b:c-d":                "a.b:c-d",
+		"x\r\nSet-Cookie: a=b":   "",
+		"<script>":               "",
+		strings.Repeat("a", 129): "",
+		"id with space":          "",
+	} {
+		src := http.Header{"X-Request-Id": {in}}
+		dst := http.Header{}
+		CopyResponseHeaders(dst, src)
+		if got := dst.Get(UpstreamRequestIDHeader); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}

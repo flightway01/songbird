@@ -334,38 +334,132 @@ func ErrorToAnthropic(status int, data []byte, requestID string) []byte {
 // counted at a flat rate instead of by its length. It is a rough guide for
 // backends that cannot count, never an exact figure.
 func EstimateTokens(body []byte) int64 {
-	n := int64(len(body))
-	if in, err := decodeObject(body); err == nil {
-		n = int64(len(stripImageData(in)))
+	n, images, ok := scanImages(body)
+	if !ok {
+		n, images = len(body), 0
 	}
-	return (n + 3) / 4
+	return (int64(n)+3)/4 + int64(images)*imageTokens
 }
 
 // imageTokens is a flat allowance for one image in an estimate.
 const imageTokens = 1600
 
-func stripImageData(in map[string]any) []byte {
-	images := 0
-	var walk func(v any)
-	walk = func(v any) {
-		switch x := v.(type) {
-		case map[string]any:
-			if x["type"] == "base64" {
-				if _, ok := x["data"]; ok {
-					x["data"] = ""
-					images++
+// maxScanDepth bounds the nesting scanImages follows; deeper bodies are
+// estimated from their raw size.
+const maxScanDepth = 256
+
+// scanImages walks JSON text once without building it, counting objects
+// with "type": "base64" and a "data" member (images), and returns the
+// body's length less the length of those data values. It allocates only a
+// stack bounded by maxScanDepth, whatever the body holds. ok is false for
+// text it cannot follow.
+func scanImages(b []byte) (n, images int, ok bool) {
+	type frame struct {
+		obj, wantKey, base64, hasData bool
+		key                           []byte
+		dataLen                       int
+	}
+	var stack [maxScanDepth]frame
+	depth := 0
+	stripped := 0
+	// value notes a value of length l (0 for a container) in the open object.
+	value := func(s []byte, l int, isString bool) {
+		if depth == 0 || !stack[depth-1].obj {
+			return
+		}
+		f := &stack[depth-1]
+		switch string(f.key) {
+		case "type":
+			if isString && string(s) == "base64" {
+				f.base64 = true
+			}
+		case "data":
+			f.hasData, f.dataLen = true, l
+		}
+		f.key = nil
+	}
+	for i := 0; i < len(b); {
+		switch c := b[i]; c {
+		case ' ', '\t', '\n', '\r', ',', ':':
+			if depth > 0 && stack[depth-1].obj {
+				if c == ',' {
+					stack[depth-1].wantKey = true
+				} else if c == ':' {
+					stack[depth-1].wantKey = false
 				}
 			}
-			for _, c := range x {
-				walk(c)
+			i++
+		case '{', '[':
+			value(nil, 0, false)
+			if depth == maxScanDepth {
+				return 0, 0, false
 			}
-		case []any:
-			for _, c := range x {
-				walk(c)
+			stack[depth] = frame{obj: c == '{', wantKey: c == '{'}
+			depth++
+			i++
+		case '}', ']':
+			if depth == 0 {
+				return 0, 0, false
 			}
+			depth--
+			if f := stack[depth]; f.obj && f.base64 && f.hasData {
+				images++
+				stripped += f.dataLen
+			}
+			i++
+		case '"':
+			j := i + 1
+			for j < len(b) && b[j] != '"' {
+				if b[j] == '\\' {
+					j++
+				}
+				j++
+			}
+			if j >= len(b) {
+				return 0, 0, false
+			}
+			s := b[i+1 : j]
+			if depth > 0 && stack[depth-1].obj && stack[depth-1].wantKey {
+				stack[depth-1].key = s
+			} else {
+				value(s, j+1-i, true)
+			}
+			i = j + 1
+		default:
+			j := i
+			for j < len(b) && !strings.ContainsRune(" \t\n\r,:]}", rune(b[j])) {
+				j++
+			}
+			value(nil, j-i, false)
+			i = j
 		}
 	}
-	walk(in)
-	b := marshal(in)
-	return append(b, make([]byte, images*imageTokens*4)...)
+	if depth != 0 {
+		return 0, 0, false
+	}
+	return len(b) - stripped, images, true
+}
+
+// IsErrorBody reports whether data has the JSON error shape a backend of
+// kind ("openai" or "anthropic") documents: {"error": {"message": ...}} for
+// OpenAI style, {"type": "error", "error": {"type": ..., "message": ...}} for
+// Anthropic style. Anything else is not passed to a client.
+func IsErrorBody(kind string, data []byte) bool {
+	in, err := decodeObject(data)
+	if err != nil {
+		return false
+	}
+	e, ok := asObject(in["error"])
+	if !ok {
+		return false
+	}
+	if _, ok := asString(e["message"]); !ok {
+		return false
+	}
+	if kind == "anthropic" {
+		t, _ := asString(in["type"])
+		_, ok := asString(e["type"])
+		return t == "error" && ok
+	}
+	return true
 }

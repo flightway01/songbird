@@ -186,3 +186,30 @@ type syncBuf struct {
 
 func (s *syncBuf) Write(p []byte) (int, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.b.Write(p) }
 func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+func TestKeysRepoLockAndLabels(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if code, _, errOut := run("keys", "create", "--name", "x", "--repo-locked", "--data-dir", dir); code != ExitError || !strings.Contains(errOut, "needs a repo") {
+		t.Errorf("locked without repo: %d %q", code, errOut)
+	}
+	if code, _, _ := run("keys", "create", "--name", "x", "--repo", "api", "--repo-locked", "--data-dir", dir); code != ExitOK {
+		t.Fatalf("locked: %d", code)
+	}
+	for _, bad := range []string{"a\x1b[2Jb", "line\nbreak", strings.Repeat("n", 65)} {
+		if code, _, _ := run("keys", "create", "--name", bad, "--data-dir", dir); code != ExitError {
+			t.Errorf("name %q accepted: %d", bad, code)
+		}
+	}
+	if code, _, _ := run("keys", "create", "--name", "two words", "--data-dir", dir); code != ExitOK {
+		t.Fatal("printable name refused")
+	}
+	_, out, _ := run("keys", "list", "--data-dir", dir)
+	if !strings.Contains(out, "api (locked)") || !strings.Contains(out, `"two words"`) {
+		t.Errorf("list: %q", out)
+	}
+	_, out, _ = run("keys", "list", "--json", "--data-dir", dir)
+	if !strings.Contains(out, `"repo_locked": true`) {
+		t.Errorf("json list: %q", out)
+	}
+}

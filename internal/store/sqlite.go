@@ -139,9 +139,9 @@ func (s *SQLite) Close() error { return s.db.Close() }
 // CreateKey implements Store.
 func (s *SQLite) CreateKey(ctx context.Context, k Key) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO api_keys
-		(id, secret_hash, name, team, default_repo, created_at, expires_at, revoked_at, last_used_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		k.ID, k.SecretHash, k.Name, k.Team, k.DefaultRepo,
+		(id, secret_hash, name, team, default_repo, repo_locked, created_at, expires_at, revoked_at, last_used_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		k.ID, k.SecretHash, k.Name, k.Team, k.DefaultRepo, k.RepoLocked,
 		fmtTime(k.Created), nullTime(k.Expires), nullTime(k.Revoked), nullTime(k.LastUsed))
 	var se *sqlite.Error
 	if errors.As(err, &se) && se.Code()&0xff == sqliteConstraint {
@@ -150,7 +150,7 @@ func (s *SQLite) CreateKey(ctx context.Context, k Key) error {
 	return err
 }
 
-const keyColumns = `id, secret_hash, name, team, default_repo, created_at, expires_at, revoked_at, last_used_at`
+const keyColumns = `id, secret_hash, name, team, default_repo, repo_locked, created_at, expires_at, revoked_at, last_used_at`
 
 type scanner interface{ Scan(...any) error }
 
@@ -158,7 +158,7 @@ func scanKey(r scanner) (Key, error) {
 	var k Key
 	var created string
 	var expires, revoked, lastUsed sql.NullString
-	if err := r.Scan(&k.ID, &k.SecretHash, &k.Name, &k.Team, &k.DefaultRepo, &created, &expires, &revoked, &lastUsed); err != nil {
+	if err := r.Scan(&k.ID, &k.SecretHash, &k.Name, &k.Team, &k.DefaultRepo, &k.RepoLocked, &created, &expires, &revoked, &lastUsed); err != nil {
 		return Key{}, err
 	}
 	var err error
