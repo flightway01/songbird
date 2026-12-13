@@ -115,7 +115,7 @@ func TestStubAndBlank(t *testing.T) {
 		t.Fatal(err)
 	}
 	parses(t, stub)
-	if !strings.Contains(string(stub), "return *new(string), *new(int)") {
+	if !strings.Contains(string(stub), "if true {\n\t\treturn *new(string), *new(int)\n\t}") {
 		t.Fatalf("stub:\n%s", stub)
 	}
 	blank, err := a.Blank([]byte(calc), clamp)
@@ -165,6 +165,14 @@ func TestSplice(t *testing.T) {
 	s := string(out)
 	if !strings.Contains(s, "import \"math\"") || !strings.Contains(s, "func helper(") || strings.Contains(s, "*new(int)") {
 		t.Fatalf("splice:\n%s", s)
+	}
+
+	// An answer that no longer needs an import gets it blanked, not a
+	// compile error.
+	box := lang.Unit{File: "calc/calc.go", Name: "(*Box).Join", Ident: "Join", Recv: "Box"}
+	out, err = a.Splice([]byte(calc), box, "func (b *Box) Join(sep string) (string, int) {\n\treturn \"\", 0\n}")
+	if err != nil || !strings.Contains(string(out), "import _ \"strings\"") {
+		t.Fatalf("unused import: %v\n%s", err, out)
 	}
 
 	// Statements only keep the original signature.

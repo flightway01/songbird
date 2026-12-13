@@ -217,7 +217,9 @@ func replaceBody(src []byte, u lang.Unit, body func(fset *token.FileSet, fd *ast
 	return out.Bytes(), nil
 }
 
-// Stub implements lang.Adapter: the body returns zero values.
+// Stub implements lang.Adapter: the body returns zero values at once. The
+// original statements stay behind an always-true branch, unreachable, so
+// every import the file needs is still used and the stub compiles.
 func (a *Adapter) Stub(src []byte, u lang.Unit) ([]byte, error) {
 	return replaceBody(src, u, func(fset *token.FileSet, fd *ast.FuncDecl) string {
 		var zeros []string
@@ -229,11 +231,59 @@ func (a *Adapter) Stub(src []byte, u lang.Unit) ([]byte, error) {
 				}
 			}
 		}
-		if len(zeros) == 0 {
-			return "{\n}"
+		body := string(src[off(fset, fd.Body.Lbrace)+1 : off(fset, fd.Body.Rbrace)])
+		ret := "return"
+		if len(zeros) > 0 {
+			ret += " " + strings.Join(zeros, ", ")
 		}
-		return "{\n\treturn " + strings.Join(zeros, ", ") + "\n}"
+		return "{\n\tif true {\n\t\t" + ret + "\n\t}" + body + "}"
 	})
+}
+
+// blankUnusedImports turns standard-library imports the file no longer
+// uses into blank imports, as goimports would remove them, so a correct
+// answer that does without one is not failed for an unused import. Only
+// the standard library is touched: there the package name is the last
+// path element, so the check cannot be fooled.
+func blankUnusedImports(src []byte) []byte {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "x.go", src, parser.ParseComments)
+	if err != nil {
+		return src
+	}
+	used := map[string]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if se, ok := n.(*ast.SelectorExpr); ok {
+			if id, ok := se.X.(*ast.Ident); ok {
+				used[id.Name] = true
+			}
+		}
+		return true
+	})
+	var edits []int
+	for _, im := range f.Imports {
+		if im.Name != nil {
+			continue
+		}
+		p, _ := strconv.Unquote(im.Path.Value)
+		first, _, _ := strings.Cut(p, "/")
+		if strings.Contains(first, ".") || p == "C" {
+			continue
+		}
+		parts := strings.Split(p, "/")
+		name := parts[len(parts)-1]
+		if len(parts) > 1 && len(name) > 1 && name[0] == 'v' && strings.Trim(name[1:], "0123456789") == "" {
+			name = parts[len(parts)-2]
+		}
+		if !used[name] {
+			edits = append(edits, off(fset, im.Path.Pos()))
+		}
+	}
+	out := bytes.Clone(src)
+	for i := len(edits) - 1; i >= 0; i-- {
+		out = append(out[:edits[i]], append([]byte("_ "), out[edits[i]:]...)...)
+	}
+	return out
 }
 
 // Blank implements lang.Adapter.
@@ -384,7 +434,7 @@ func (a *Adapter) Splice(src []byte, u lang.Unit, code string) ([]byte, error) {
 	if _, err := parser.ParseFile(token.NewFileSet(), u.File, out.Bytes(), 0); err != nil {
 		return nil, fmt.Errorf("the file does not parse with the reply in it: %v", firstLine(err.Error()))
 	}
-	return out.Bytes(), nil
+	return blankUnusedImports(out.Bytes()), nil
 }
 
 func text(fset *token.FileSet, src string, n ast.Node) string {

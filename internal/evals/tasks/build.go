@@ -112,19 +112,7 @@ func Build(ctx context.Context, l Layout, o BuildOptions) (Manifest, []Task, err
 	for k, v := range skips {
 		m.Skipped["unit: "+k] += v
 	}
-	rng := rngFor(o.Seed, "units:"+o.Repo.Name)
-	rng.Shuffle(len(units), func(i, j int) { units[i], units[j] = units[j], units[i] })
-	maxUnits := o.Repo.MaxUnits
-	if maxUnits <= 0 {
-		maxUnits = DefaultMaxUnits
-	}
-	if len(units) > maxUnits {
-		m.Skipped["unit: over the max_units cap"] += len(units) - maxUnits
-		units = units[:maxUnits]
-	}
-	m.Tried = len(units)
-	logf("%s: %d units found, %d to verify; skipped: %s", o.Repo.Name, m.Units, len(units), skips)
-
+	logf("%s: %d units found; skipped: %s", o.Repo.Name, m.Units, skips)
 	eng := &Engine{Layout: l, Runner: o.Runner, Adapter: ad, Repo: o.Repo.Name, Tree: src.Tree,
 		TestTimeout: o.TestTimeout, OutputCap: o.OutputCap}
 
@@ -171,6 +159,21 @@ func Build(ctx context.Context, l Layout, o BuildOptions) (Manifest, []Task, err
 		u.Target = strings.Join(t, " ")
 		ready = append(ready, u)
 	}
+
+	// Only now, among units whose tests run, choose up to the cap.
+	rng := rngFor(o.Seed, "units:"+o.Repo.Name)
+	slices.SortFunc(ready, func(a, b lang.Unit) int { return strings.Compare(a.ID, b.ID) })
+	rng.Shuffle(len(ready), func(i, j int) { ready[i], ready[j] = ready[j], ready[i] })
+	maxUnits := o.Repo.MaxUnits
+	if maxUnits <= 0 {
+		maxUnits = DefaultMaxUnits
+	}
+	if len(ready) > maxUnits {
+		m.Skipped["unit: over the max_units cap"] += len(ready) - maxUnits
+		ready = ready[:maxUnits]
+	}
+	m.Tried = len(ready)
+	logf("%s: %d units to verify", o.Repo.Name, len(ready))
 
 	type outcome struct {
 		tasks []Task
