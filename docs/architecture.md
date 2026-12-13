@@ -115,7 +115,10 @@ count the gateway estimated; `x-songbird-upstream-request-id` carries the backen
 
 Each backend has an id, a kind, a base URL, the models it serves, where it runs (`own`, `rented` or
 `frontier`), and an optional credential named by environment variable or file path. Backends come only from
-config; nothing in a client request can name a URL.
+config; nothing in a client request can name a URL. A backend may also list `prices` per model
+(`input_per_mtok`, `output_per_mtok`, per million tokens, never negative); the gateway does not use them to
+route, and `songbird eval compare` uses them to cost each way of answering. A model on an `own` backend with
+no price costs 0, and the comparison says so.
 
 ### Relay matrix
 
@@ -185,15 +188,26 @@ Evals do not exist yet, so Phase 1 routes by written policy:
   a pattern in which `*` matches any run of characters, anchored to the whole name (`claude-*`, `gpt-*`, `*`).
   Patterns are checked at startup: `*` is the only special character and a pattern may not contain `/`. An
   exact name wins over a pattern only by coming first in the list.
-- **A routing table**, optional: a file mapping repo and task kind to a target with its evidence. Phase 3
-  produces it. Until then the prototype's table can be converted and loaded, which is enough to demonstrate
-  routing on real scores. Rules say what is allowed; the table chooses among it. A cell applies only if its
-  target is one of the matched rule's targets: it then goes first, and the rule's other targets follow only if
-  the rule allows fallback. A cell naming a target outside the rule is ignored, and the reason says so. The
-  table applies when the client asked for `songbird` or the rule matched the
-  model name by pattern (a tool that sends its own model name has not chosen a backend). A name matched
-  exactly by a rule, and the direct form `<backend>/<model>`, are what the client named and are never
-  swapped.
+- **A routing table**, optional: a JSON file of rows, each a repo and task kind with a target and its
+  evidence in plain words. `songbird eval table` writes it (version 2); version 1, exact rows only, is still
+  accepted. Version 2 adds wildcard rows, where `*` stands for any repo or any task: `(repo, *)` for a known
+  repo when the task is not given, `(*, task)` pooled across repos, and `(*, *)`. `*` is refused as a repo or
+  task name everywhere else. The lookup takes the first row it finds, in this order:
+  1. the exact `(repo, task)`;
+  2. with a task, when the repo is not given, not in the table, or has no row for that task: `(*, task)`;
+  3. with no task and a known repo: `(repo, *)`;
+  4. `(*, *)`;
+  5. no row: the rule's own order.
+
+  A repo is known when the table has a row of its own for it. Rules say what is allowed; the table chooses
+  among it. The row found applies only if its target is one of the matched rule's targets: it then goes
+  first, and the rule's other targets follow only if the rule allows fallback. A row naming a target outside
+  the rule is ignored (the lookup does not go on to a broader row), and the reason says so. The reason names
+  which kind of row answered in plain words, and the route record's `table_row` holds it as one of `exact`,
+  `repo_any_task`, `any_repo_task` or `any_any`. The table applies when the client asked for `songbird` or
+  the rule matched the model name by pattern (a tool that sends its own model name has not chosen a backend).
+  A name matched exactly by a rule, and the direct form `<backend>/<model>`, are what the client named and are
+  never swapped.
 - **Repo and task are hints, not boundaries.** A client can send any `x-songbird-repo` and `x-songbird-task`.
   A rule meant as a boundary (this group may only reach these backends) should match on team, which comes
   from the key, or the keys involved should be repo-locked.
@@ -260,7 +274,8 @@ All are configurable. A client that disconnects cancels the backend request.
 ### The route record
 
 One JSON line per request: time, request id, key id, team, protocol, endpoint, streaming, model asked for,
-repo, task, rule, backend, backend kind, where it runs, model, reason, what it fell back from, relay mode
+repo, task, rule, the kind of routing-table row that chose the target (`table_row`), backend, backend kind,
+where it runs, model, reason, what it fell back from, relay mode
 (passthrough, translated or estimate), the names of adjusted fields, status, backend status, time to first
 byte, total time, tokens in and out and cache-read and cache-write tokens when the backend reports them,
 bytes in and out, and an error class.

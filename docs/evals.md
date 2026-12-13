@@ -43,8 +43,10 @@ On macOS the runner adds `sandbox-exec`:
 - **Guaranteed by the kernel:** no network at all (loopback included, unless `allow_loopback` is set);
   writes only inside the throwaway copy; no reads of the user's home directory except the toolchain and
   module cache.
-- **Also refused:** setuid programs such as `/bin/ps`. Tests that use them fail in the sandbox (this repo's
-  `internal/pool/agent` reaping test does).
+- **Also refused:** setuid programs such as `/bin/ps`. Tests that use them fail in the sandbox, and their
+  units are skipped. (This repo's `internal/pool/agent` reaping test used `ps`; it now checks the process
+  without it, and that package's units produce tasks with `allow_loopback`, since its tests start local
+  servers.)
 - **Not guaranteed:** reads elsewhere on the machine (system files, other users' readable files) are
   allowed; CPU and memory are not limited; a process that leaves the process group can outlive the
   timeout; `sandbox-exec` is deprecated by Apple, though still shipped.
@@ -81,9 +83,59 @@ ran at least `min_tasks` tasks, passed at least `pass_rate` of them with the int
 passed nothing is never chosen. The evidence says what was measured, for example
 `no local model passed: best was small at 3 of 20 build tasks (...); using the frontier model`.
 
-The table's backend and model names must match names in the gateway's config: the gateway applies a cell
+The table is version 2 and also has wildcard rows, for requests it has no exact row for:
+
+| Row | Chosen when the request has | A model must clear the bars |
+|---|---|---|
+| `(repo, *)` | a known repo and no task | in every kind that repo has tasks for; the evidence names the kind that held the best model back |
+| `(*, kind)` | a task, and an unknown or missing repo, or a repo with no row for it | on tasks and passes summed across repos, interval on the pooled counts; the evidence says "pooled across N repos" |
+| `(*, *)` | nothing the rows above answer | pooled across repos, in every kind |
+
+The gateway's lookup order and the `table_row` field in its route record are described in
+[architecture](architecture.md#routing-in-phase-1). `*` is refused as a repo name in both configs.
+
+The table's backend and model names must match names in the gateway's config: the gateway applies a row
 only when its target is one the matched rule already allows, so a table chooses among allowed targets and
 never adds one. `--gateway-config` checks the table with the gateway's own loader before writing it.
+
+**Cut-off answers.** A reply that ended on the output or context limit (finish reason `length`) with
+nothing gradable in it is `cut-off`, not `no-code`: it measures the limit, not the model. `scores` lists it
+with the other failure reasons; a cell whose failures are mostly cut-offs says so in its evidence
+(`12 of 17 failures were cut off by the output limit; raise max_tokens or context before trusting this`);
+and `eval run` warns at the end when more than a quarter of a model's answers were cut off. `max_tokens`
+and `timeout` can be set per model (and on `frontier`), over the run-wide values. A complete answer that is
+wrong is the model's failure even when it ended on the limit.
+
+## The held-back comparison
+
+`songbird eval compare --gateway-config FILE` is what the routing phase is judged by. On the held-back set
+(never used to build the table), each task is answered two ways:
+
+- **routed**: through the gateway endpoint as model `songbird` with the `x-songbird-repo` and
+  `x-songbird-task` hints; where it went is read from the response's `x-songbird-backend` and
+  `x-songbird-model` headers;
+- **frontier only**: straight to the frontier target (`frontier.endpoint` and `frontier.call`, by default
+  the first endpoint as `<backend>/<model>`).
+
+When the routed answer came from the frontier target itself, the task is run once and counted for both arms.
+Both arms are graded the same way. Per repo × kind and overall, the report gives tasks, each arm's pass rate
+with its Wilson interval, the paired counts (both passed, routed only, frontier only, neither), the
+difference in pass rate (routed minus frontier) with a 95% interval, median model time, tokens, cost each way
+and the saving, and the share of tasks served by own machines.
+
+The two arms answer the same tasks, so the difference is paired. Its interval is Newcombe's hybrid score
+interval for paired proportions (1998, method 10): Wilson limits for each arm, combined through the phi
+correlation of the paired outcomes. It stays inside [-1, 1] and holds up at small counts and at rates near 0
+or 1, where the textbook Wald interval does not. With few tasks the intervals are wide and the report says so.
+
+Costs are tokens times the prices in the gateway config (`backends[].prices`, per million tokens). Models on
+`where: own` backends cost 0 unless priced; an answer from a model with no price is counted as unpriced and
+adds 0. Routed requests use the run-wide `max_tokens` and `timeout` (the gateway chooses the model);
+the frontier arm uses the frontier's.
+
+The human table goes to stdout; `--out FILE` writes the same numbers as JSON, with each repo's commit and the
+routing table's generated time. Answers are kept under `DATA_DIR/compare/`, so an interrupted compare picks
+up where it stopped; `--fresh` asks everything again.
 
 ## Privacy
 
