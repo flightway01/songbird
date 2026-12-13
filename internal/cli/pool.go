@@ -164,7 +164,7 @@ func machinesList(ctx context.Context, st *store.SQLite, cfg *config.Config, asJ
 	var list []machineEntry
 	for _, m := range ms {
 		list = append(list, machineEntry{ID: m.ID, Name: m.Name, Hostname: m.Hostname, Class: m.Class, Status: m.Status,
-			Online: m.Status != store.MachineRevoked && !m.LastSeen.IsZero() && time.Since(m.LastSeen) < window,
+			Online:   m.Status != store.MachineRevoked && !m.LastSeen.IsZero() && time.Since(m.LastSeen) < window,
 			LastSeen: m.LastSeen, CertExpires: m.CertExpires})
 	}
 	if asJSON {
