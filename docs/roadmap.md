@@ -9,7 +9,7 @@ its code exists. Update the Status column as phases land.
 | 1 | **Gateway:** endpoint, API keys, a logged reason per route | Existing coding tools work through it unchanged, under load | Shown with local and stand-in backends (13 Dec 2026); one check left: a real frontier service |
 | 2 | **Compute pool:** agent, coordinator, enrolment, model delivery, health | Several machines answer as one endpoint; unplugging one loses no other request; a laptop in use is left alone | In progress: merged (13 Dec 2026); the first two parts shown on one machine with several agent processes and with a real engine; not yet on separate machines, and the laptop behaviour is covered by tests only |
 | 3 | **Evals from real code**, run on the pool when idle | A repeatable eval on three real repos where a strong model clearly beats a weak one | In progress: engine merged (13 Dec 2026); run on two repos, both our own; a strong model has not been scored (no frontier key) |
-| 4 | **Routing and placement on evidence** | On held-back tasks, routed traffic matches frontier-only quality at a measured lower cost | Started: a table written from real scores drives the gateway; the held-back comparison has not been run |
+| 4 | **Routing and placement on evidence** | On held-back tasks, routed traffic matches frontier-only quality at a measured lower cost | In progress. Done: a table written from real scores answers every request, with pooled evidence where it has no exact row; the gateway works out repo and task for an unchanged coding tool and keeps a conversation on one model; the held-back comparison runs. Left: that comparison against a real frontier model with real prices; eval tasks that exercise tool use; placing models on machines from the same evidence |
 | 5 | **Company controls:** single sign-on, roles, budgets, audit log, rules for which machines may see which repos | A security reviewer's checklist passes | Not started |
 | 6 | **Made to sell:** admin console, signed installers, rollout through device-management tools, licence keys, offline install, docs | An outsider installs it from the docs alone | Not started |
 | 7 | **Pilot** | The pilot team keeps using it | Not started |
@@ -62,10 +62,21 @@ All of this was run on one laptop on 13 Dec 2026. There is no frontier key on th
   a second; a prompt too long for the model as served got a clear refusal in the client's own protocol
   and the machine kept serving.
 
-What these runs do not show: separate machines, a real frontier model, a third-party repository, or the
-held-back comparison Phase 4 is judged by.
+- **An unchanged coding tool, routed by its context.** A real coding tool was run in a folder named after
+  a repo the table knows, with no Songbird headers. The gateway found the repo from the working folder in
+  the request. Offered only read-only tools, the request was classed as research and both turns of its
+  tool loop went to the company's own machine; offered tools that can edit, its task stayed unknown and
+  both turns went to the frontier stand-in. Each conversation kept one model and got its own random id.
+  Nothing from the prompt, the file it read or its path reached the route record or the log.
+- **The held-back comparison.** On the prototype's 37 held-back tasks, routed traffic passed 14 and the
+  frontier stand-in alone passed 14; 13 of the 37 (the research tasks) were served by the company's own
+  machine, in a median 1.5 seconds against 45. Raw output: [sample-runs/2026-12-13](sample-runs/2026-12-13/README.md).
 
-Two things the runs taught:
+What these runs do not show: separate machines, a real frontier model, real prices, or a third-party
+repository. The comparison above shows the measurement working; with a stand-in for the frontier it does
+not meet the bar Phase 4 is judged by.
+
+What the runs taught:
 
 - **How a model is served changes its score.** Served by the pool with four request slots sharing a
   4,096-token context, the same model failed 13 of 49 research tasks that it could answer when served with
@@ -78,6 +89,10 @@ Two things the runs taught:
   task. All 26 of its failures counted as "no code" had run out of output allowance before the model
   finished reasoning. Those scores measure how it was served, not what it can do; the engine should name
   cut-off answers separately, and that run should be repeated with a larger allowance.
+- **Passing the research tasks is not the same as being good at research.** Research tasks are
+  multiple-choice questions about the code. The small model clears that bar, yet in a real tool loop it
+  answered that a file it had just been asked about did not exist. Before a table is trusted for a coding
+  tool's traffic, the evals need tasks that exercise tool use.
 - **A sleeping laptop looks like a hung system.** One test appeared to stall for 75 minutes; the machine
   had gone to sleep. Long runs are now kept awake, and the engine is being taught to discard attempts that
   span a sleep.
