@@ -66,6 +66,9 @@ type Decision struct {
 	Fallback bool // move on to the next target when one is unavailable
 	Reason   string
 	Table    bool // the first target came from the routing table
+	// TableRow says which kind of table row answered: exact,
+	// repo_any_task, any_repo_task or any_any; "" when none applied.
+	TableRow string
 }
 
 // ParseTask checks the x-songbird-task hint. Empty is allowed.
@@ -107,9 +110,9 @@ func (r *Router) Decide(req Request) (Decision, error) {
 		}
 		d.Reason = fmt.Sprintf("rule %q: %s", rule.Name, why)
 		routerChooses := req.Model == VirtualModel || config.IsModelPattern(rule.Match.Model)
-		if routerChooses && req.Repo != "" && req.Task != "" && r.table != nil {
-			if cell, ok := r.table.lookup(req.Repo, req.Task); ok {
-				r.applyCell(&d, cell, rule.Name, req)
+		if routerChooses && r.table != nil {
+			if cell, row := r.table.lookup(req.Repo, req.Task); row != "" {
+				r.applyCell(&d, cell, row, rule.Name, req)
 			}
 		}
 		return d, nil
@@ -121,7 +124,7 @@ func (r *Router) Decide(req Request) (Decision, error) {
 // allows that target: rules say what is allowed, the table chooses among it.
 // The rule's other targets follow only when the rule allows fallback. A cell
 // outside the rule is ignored and the reason says so in fixed words.
-func (r *Router) applyCell(d *Decision, cell TableCell, rule string, req Request) {
+func (r *Router) applyCell(d *Decision, cell TableCell, row, rule string, req Request) {
 	want := cell.Target.Backend + "/" + cell.Target.Model
 	var first *Target
 	for i := range d.Targets {
@@ -131,7 +134,7 @@ func (r *Router) applyCell(d *Decision, cell TableCell, rule string, req Request
 		}
 	}
 	if first == nil {
-		d.Reason += "; the routing table's entry for this repo and task names a target this rule does not allow, so it was ignored"
+		d.Reason += "; the routing table's answer (" + rowWords[row] + ") names a target this rule does not allow, so it was ignored"
 		return
 	}
 	targets := []Target{*first}
@@ -144,7 +147,12 @@ func (r *Router) applyCell(d *Decision, cell TableCell, rule string, req Request
 	}
 	d.Targets = targets
 	d.Table = true
-	d.Reason = fmt.Sprintf("table: %s (task %s; rule %q)", cell.Evidence, req.Task, rule)
+	d.TableRow = row
+	task := req.Task
+	if task == "" {
+		task = "not given"
+	}
+	d.Reason = fmt.Sprintf("table: %s (answered by %s; task %s; rule %q)", cell.Evidence, rowWords[row], task, rule)
 }
 
 // direct handles "<backend>/<model>" when allowed and configured.

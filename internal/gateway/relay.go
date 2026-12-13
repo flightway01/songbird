@@ -117,7 +117,7 @@ func (h *relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, errNoRoute, apierr.NotFound, fmt.Sprintf("no route for model %q", record.Clip(body.Model)))
 		return
 	}
-	rec.Rule, rec.Reason = dec.Rule, dec.Reason
+	rec.Rule, rec.Reason, rec.TableRow = dec.Rule, dec.Reason, dec.TableRow
 	h.attempt(w, r, dec, body)
 }
 

@@ -77,17 +77,20 @@ type Record struct {
 	Endpoint  string    `json:"endpoint"`
 	// Path is the request path when Endpoint is "other", without the query
 	// and clipped to MaxPath bytes, so compatibility problems can be seen.
-	Path         string   `json:"path,omitempty"`
-	Streaming    bool     `json:"streaming"`
-	ModelAsked   string   `json:"model_asked,omitempty"`
-	Repo         string   `json:"repo,omitempty"`
-	Task         string   `json:"task,omitempty"`
-	Rule         string   `json:"rule,omitempty"`
-	Backend      string   `json:"backend,omitempty"`
-	BackendKind  string   `json:"backend_kind,omitempty"`
-	Where        string   `json:"where,omitempty"`
-	Model        string   `json:"model,omitempty"`
-	Reason       string   `json:"reason,omitempty"`
+	Path        string `json:"path,omitempty"`
+	Streaming   bool   `json:"streaming"`
+	ModelAsked  string `json:"model_asked,omitempty"`
+	Repo        string `json:"repo,omitempty"`
+	Task        string `json:"task,omitempty"`
+	Rule        string `json:"rule,omitempty"`
+	Backend     string `json:"backend,omitempty"`
+	BackendKind string `json:"backend_kind,omitempty"`
+	Where       string `json:"where,omitempty"`
+	Model       string `json:"model,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+	// TableRow names the kind of routing-table row that chose the target:
+	// exact, repo_any_task, any_repo_task or any_any.
+	TableRow     string   `json:"table_row,omitempty"`
 	FellBackFrom []string `json:"fell_back_from,omitempty"`
 	// Machine is the pool machine that answered, by the id the coordinator
 	// issued it (never a name the machine chose).

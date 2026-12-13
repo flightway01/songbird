@@ -509,3 +509,9 @@ func TestOnRecordFailure(t *testing.T) {
 	}
 	wantAll(t, errorsOf(t, "log: {on_record_failure: ignore}\n"+minimal), `log.on_record_failure: must be refuse or continue, got "ignore"`)
 }
+
+func TestStarIsNotARepoName(t *testing.T) {
+	t.Parallel()
+	body := strings.Replace(minimal, "match: {model: songbird}", `match: {model: songbird, repo: "*"}`, 1)
+	wantAll(t, errorsOf(t, body), "routing.rules[0].match.repo")
+}

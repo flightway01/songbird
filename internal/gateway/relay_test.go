@@ -426,6 +426,9 @@ func TestRoutingTableThroughGateway(t *testing.T) {
 	if r.header.Get(HeaderBackend) != "oa1" {
 		t.Errorf("table miss: %s", r.header.Get(HeaderBackend))
 	}
+	if recs := e.records(2); recs[0]["table_row"] != "exact" || recs[1]["table_row"] != nil {
+		t.Errorf("table_row: %v / %v", recs[0]["table_row"], recs[1]["table_row"])
+	}
 }
 
 func TestCountTokensPassthrough(t *testing.T) {

@@ -274,6 +274,9 @@ func (c *Config) Validate() Errors {
 		if msg := modelPatternProblem(r.Match.Model); msg != "" {
 			add(p+".match.model", "%s, got %q", msg, r.Match.Model)
 		}
+		if strings.Contains(r.Match.Repo, "*") {
+			add(p+".match.repo", `"*" is not a repo name (leave match.repo empty to match any repo)`)
+		}
 		if r.Match.Task != "" && !slices.Contains(Tasks, r.Match.Task) {
 			add(p+".match.task", "must be empty, build, verify or research, got %q", r.Match.Task)
 		}

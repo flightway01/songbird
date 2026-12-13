@@ -198,7 +198,7 @@ func (c *Config) Validate() error {
 	seen := map[string]bool{}
 	for i, r := range c.Repos {
 		p := fmt.Sprintf("repos[%d]", i)
-		if r.Name == "" || strings.ContainsAny(r.Name, "/\\ ") {
+		if r.Name == "" || strings.ContainsAny(r.Name, "/\\ *") {
 			add("%s.name: required, without slashes or spaces", p)
 		}
 		if seen["repo:"+r.Name] {
