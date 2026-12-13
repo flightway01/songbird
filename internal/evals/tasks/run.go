@@ -1,0 +1,183 @@
+package tasks
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/flightway01/songbird/internal/evals/model"
+)
+
+// Result is one graded attempt. Reply and Output stay in the data
+// directory; nothing prints them.
+type Result struct {
+	TaskID   string    `json:"task"`
+	Repo     string    `json:"repo"`
+	Commit   string    `json:"commit"`
+	Kind     string    `json:"kind"`
+	Set      string    `json:"set"`
+	Model    string    `json:"model"`
+	Call     string    `json:"call"`
+	Endpoint string    `json:"endpoint"`
+	Sandbox  string    `json:"sandbox"`
+	Time     time.Time `json:"time"`
+
+	Passed bool   `json:"passed"`
+	Reason string `json:"reason"`
+	Detail string `json:"detail,omitempty"`
+
+	TTFBms           int64  `json:"ttfb_ms"`
+	ModelMs          int64  `json:"model_ms"`
+	GradeMs          int64  `json:"grade_ms"`
+	PromptTokens     int    `json:"prompt_tokens,omitempty"`
+	CompletionTokens int    `json:"completion_tokens,omitempty"`
+	Finish           string `json:"finish,omitempty"`
+
+	Reply  string `json:"reply,omitempty"`
+	Output string `json:"output,omitempty"`
+}
+
+// Caller is what RunModel needs from a model client.
+type Caller interface {
+	Chat(ctx context.Context, r model.Request) (model.Reply, error)
+}
+
+// RunOptions configure RunModel.
+type RunOptions struct {
+	Model, Call, Endpoint string
+	Client                Caller
+	Extra                 map[string]any
+	Timeout               time.Duration
+	MaxTokens             int
+	Temperature           float64
+	// CallConcurrency bounds model calls; GradeConcurrency bounds test runs.
+	CallConcurrency, GradeConcurrency int
+	// Engines grade tasks, one per repo.
+	Engines map[string]*Engine
+	// Out, when set, gets each result appended as a JSON line.
+	Out string
+	// Log gets one line per task. It never holds code or replies.
+	Log func(format string, args ...any)
+}
+
+// RunModel asks the model every task, grades each reply, and returns the
+// results in task order.
+func RunModel(ctx context.Context, ts []Task, o RunOptions) ([]Result, error) {
+	logf := o.Log
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	var out *os.File
+	if o.Out != "" {
+		if err := os.MkdirAll(filepath.Dir(o.Out), 0o700); err != nil {
+			return nil, err
+		}
+		f, err := os.OpenFile(o.Out, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		out = f
+	}
+	type answered struct {
+		i     int
+		reply model.Reply
+		err   error
+	}
+	results := make([]Result, len(ts))
+	calls := make(chan int)
+	graded := make(chan answered)
+	var mu sync.Mutex
+	done := 0
+	record := func(i int, r Result) {
+		mu.Lock()
+		defer mu.Unlock()
+		results[i] = r
+		done++
+		if out != nil {
+			b, _ := json.Marshal(r)
+			_, _ = out.Write(append(b, '\n'))
+		}
+		logf("%d/%d %s %s %s: %s (model %.1fs, grade %.1fs)", done, len(ts), r.Model, r.TaskID, r.Kind,
+			map[bool]string{true: "PASS", false: "fail"}[r.Passed]+" "+r.Reason, float64(r.ModelMs)/1000, float64(r.GradeMs)/1000)
+	}
+
+	var callers sync.WaitGroup
+	for range max(1, o.CallConcurrency) {
+		callers.Add(1)
+		go func() {
+			defer callers.Done()
+			for i := range calls {
+				t := ts[i]
+				rep, err := o.Client.Chat(ctx, model.Request{
+					Model: o.Call, System: System, User: t.Prompt, MaxTokens: o.MaxTokens,
+					Temperature: o.Temperature, Seed: t.Seed, Extra: o.Extra, Timeout: o.Timeout,
+				})
+				graded <- answered{i, rep, err}
+			}
+		}()
+	}
+	var graders sync.WaitGroup
+	for range max(1, o.GradeConcurrency) {
+		graders.Add(1)
+		go func() {
+			defer graders.Done()
+			for a := range graded {
+				t := ts[a.i]
+				r := Result{TaskID: t.ID, Repo: t.Repo, Commit: t.Commit, Kind: t.Kind, Set: t.Set, Model: o.Model,
+					Call: o.Call, Endpoint: o.Endpoint, Time: time.Now().UTC(),
+					TTFBms: a.reply.TTFB.Milliseconds(), ModelMs: a.reply.Total.Milliseconds(),
+					PromptTokens: a.reply.PromptTokens, CompletionTokens: a.reply.CompletionTokens,
+					Finish: a.reply.FinishReason, Reply: a.reply.Text}
+				eng := o.Engines[t.Repo]
+				if eng != nil {
+					r.Sandbox = eng.Runner.Name()
+				}
+				switch {
+				case errors.Is(a.err, model.ErrTimeout):
+					r.Reason, r.Detail = "model-timed-out", "no complete reply within "+o.Timeout.String()
+				case a.err != nil:
+					r.Reason, r.Detail = "model-error", oneLine(a.err.Error())
+				case eng == nil:
+					r.Reason, r.Detail = "error", "no grader for repo "+t.Repo
+				default:
+					start := time.Now()
+					g := eng.GradeReply(ctx, t, a.reply.Text)
+					r.GradeMs = time.Since(start).Milliseconds()
+					r.Passed, r.Reason, r.Detail, r.Output = g.Passed, g.Reason, g.Detail, g.Output
+				}
+				record(a.i, r)
+			}
+		}()
+	}
+	go func() {
+		defer close(calls)
+		for i := range ts {
+			select {
+			case calls <- i:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	callers.Wait()
+	close(graded)
+	graders.Wait()
+	if err := ctx.Err(); err != nil {
+		return results[:0], err
+	}
+	return results, nil
+}
+
+// LoadResults reads every result recorded for a model.
+func (l Layout) LoadResults(modelName string) ([]Result, error) {
+	rs, err := readJSONL[Result](l.Results(modelName))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return rs, err
+}

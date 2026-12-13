@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/flightway01/songbird/internal/evals/evalcli"
 	"github.com/flightway01/songbird/internal/version"
 )
 
@@ -15,6 +16,7 @@ import (
 func commands() []Command {
 	return []Command{
 		{Name: "config", Summary: "Validate a config file: config check [--config FILE]", Run: runConfig},
+		{Name: "eval", Summary: "Evals on your own code: eval build|run|scores|table|selfcheck --config FILE", Run: evalcli.Run},
 		{Name: "help", Summary: "Show usage, or details for one command", Run: runHelp},
 		{Name: "keys", Summary: "Manage API keys: keys create|list|revoke", Run: runKeys},
 		{Name: "serve", Summary: "Run the gateway: serve [--config FILE]", Run: runServe},
