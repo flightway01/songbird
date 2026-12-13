@@ -204,7 +204,7 @@ func (h *relay) prepare(t routing.Target, body *backend.Body, hdr http.Header) (
 			return prepared{}, &translate.Refusal{Field: f, Reason: "images given by URL are not sent to this backend (image_urls: refuse); send the image data inline"}
 		}
 	}
-	if t.Backend.Kind == h.protocol.String() {
+	if t.Backend.Protocol() == h.protocol.String() {
 		return prepared{ep: h.endpoint, payload: body.WithModel(t.Model)}, nil
 	}
 	o := translateOptions(t.Backend)
@@ -260,7 +260,7 @@ func (h *relay) attempt(w http.ResponseWriter, r *http.Request, dec routing.Deci
 			}
 			return reason
 		}
-		if h.endpoint == backend.CountTokens && t.Backend.Kind != h.protocol.String() {
+		if h.endpoint == backend.CountTokens && t.Backend.Protocol() != h.protocol.String() {
 			h.setRoute(w, rec, dec, t, reasonFor()+"; token count estimated locally, "+t.Backend.ID+" cannot count")
 			h.estimate(w, r, body)
 			return
@@ -273,7 +273,7 @@ func (h *relay) attempt(w http.ResponseWriter, r *http.Request, dec routing.Deci
 			}
 			// The client may see its own field named, made safe; the record
 			// gets fixed words only.
-			msg := fmt.Sprintf("%s (the route leads to %s, an %s-style backend, which cannot take this request as it is)", clientText(ref.Error()), t.Name(), t.Backend.Kind)
+			msg := fmt.Sprintf("%s (the route leads to %s, an %s-style backend, which cannot take this request as it is)", clientText(ref.Error()), t.Name(), t.Backend.Protocol())
 			if refusal == "" {
 				refusal = msg
 			}
@@ -504,7 +504,7 @@ func (h *relay) backendError(w http.ResponseWriter, r *http.Request, status int,
 		return
 	}
 	rec.SetError(errBackendStatus)
-	if !translate.IsErrorBody(t.Backend.Kind, data) {
+	if !translate.IsErrorBody(t.Backend.Protocol(), data) {
 		data = []byte(fmt.Sprintf(`{"error":{"message":"backend %s answered %d without a recognisable error body"}}`, t.Backend.ID, status))
 		translated = true // reshape the body made here into the client's protocol
 	}

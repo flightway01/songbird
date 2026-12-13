@@ -161,3 +161,23 @@ routing:
   # if the matched rule lists that target: rules say what is allowed, the
   # table chooses among it. Empty means rules only.
   table_file: ""
+
+# The compute pool (off by default). When enabled, `songbird serve` also runs
+# the coordinator: machines running `songbird agent` dial out to pool.listen
+# over mutual TLS. Add a backend with kind: pool (no base_url) to route to it.
+pool:
+  enabled: false
+  listen: "127.0.0.1:8443"     # agent-facing; always TLS from the pool's own authority
+  advertise: ""                # address printed in join commands; default listen
+  heartbeat_interval: 3s
+  machine_timeout: 10s
+  cert_ttl: 24h
+  answer_timeout: 60s          # a machine that sends no answer header in time is rested
+  cooldown: 30s
+  queue_wait: 30s              # wait for a free slot when every machine is busy
+  scale_up_wait: 2s            # waits longer than this add a replica
+  scale_down_after: 10m        # quiet this long removes one replica above the minimum
+  tunnel_keepalive: 5s
+  safety_factor: 1.3           # memory needed = model file size x this
+  max_replicas: 3
+  models: []                   # e.g. [{name: coder-7b, min_replicas: 1, max_replicas: 3}]

@@ -278,17 +278,88 @@ asked for, the repo hint and the path of an unknown endpoint are recorded, clipp
 is clipped once more on the way out. Health checks are not
 recorded either, so probes do not flood the log.
 
-## Compute pool (Phase 2, planned)
+## Compute pool (Phase 2)
 
-- **Agent:** a small program on each laptop, workstation or GPU server. It reports the hardware, fetches models
-  from the company's own store and serves whole models through llama.cpp. It dials out to the coordinator and
-  holds that connection open; requests reach it over that connection.
-- **Coordinator:** enrols machines an admin approves, issues each a short-lived certificate that can be
-  revoked, tracks health, rests machines that time out, and decides which machine loads which model.
-- **Courtesy:** a person's own work outranks pooled requests on their machine.
+The pool turns a company's laptops, workstations and GPU servers into one backend. One binary, two roles: the
+**coordinator** runs inside `songbird serve` when `pool.enabled` is set; the **agent** is `songbird agent run`
+on each machine. Code: `internal/pool/{wire,pki,coord,agent,standin}`.
 
-The part made for this product: the evals drive the pool. They decide which models it keeps loaded, and they
-run on it when machines are idle.
+### Trust and enrolment
+
+- The coordinator owns a private certificate authority (ECDSA P-256, made on first start, key file 0600 in
+  `data_dir/pool`). Its agent-facing listener, `pool.listen`, is separate from the gateway's and always speaks
+  TLS 1.3 with a certificate from that authority. Agents never use the public trust store for it.
+- `songbird machines invite [--name N] [--approve] [--ttl 1h]` prints a join command: the coordinator address
+  (`pool.advertise`), a one-time token (stored as a SHA-256, single use, expiring) and the authority's pin.
+- `songbird agent join` checks the coordinator's chain against the pin before sending anything, makes its key
+  locally (it never leaves the machine) and sends the token with a signing request. It gets a client
+  certificate valid `pool.cert_ttl` (24 h) that names the machine id the coordinator chose, and renews at
+  half-life over mutual TLS with a fresh key. Its files are 0600.
+- A machine is pending until `songbird machines approve <id>`, unless its invite was pre-approved. Pending
+  machines may send heartbeats but get no work and no tunnels.
+- `songbird machines revoke <id>`: every handshake is checked against the registry, and a running coordinator
+  closes that machine's connections, open streams included, within a second.
+
+What this protects against: a stolen or replayed invite (single use, short-lived), a fake coordinator (pin), a
+lost or retired machine (revocation, 24 h certificates), a machine claiming another's identity (the id is in
+the certificate the coordinator signed). What it does not: an approved machine that answers dishonestly, or a
+compromised coordinator host.
+
+### Reaching a machine without inbound ports
+
+The agent dials out and opens several tunnels: an HTTP request the coordinator upgrades (`101`) and hijacks,
+after which the roles flip and the agent serves HTTP on that connection. To use a machine the coordinator
+takes one of its idle tunnels and writes an ordinary request down it; streamed answers come back as they are
+made. One request per tunnel at a time; the agent keeps four idle and opens more as they are taken, up to a
+cap. The coordinator checks every idle tunnel every `pool.tunnel_keepalive` (5 s) with a ping the agent
+answers itself, so a tunnel that died silently is dropped and replaced without a request finding it.
+
+On the agent, the only things reachable through a tunnel are that ping and a reverse proxy to the local
+engine for `POST /v1/chat/completions`, `/v1/completions` and `/v1/embeddings`. Only content type, accept and
+length headers reach the engine. A heartbeat every `pool.heartbeat_interval` carries status up and the
+desired models down; no heartbeat for `pool.machine_timeout` marks the machine offline.
+
+### Engine and models
+
+The agent runs llama.cpp's `llama-server` (on PATH or `--engine`), one process per loaded model, on loopback,
+health-checked, restarted with backoff, stopped when unloaded; its output goes to a size-capped log file on
+the machine, never to the coordinator. `songbird models add <file> --name X` registers a file by size and
+SHA-256 and links it (never copies it) into the coordinator's store. Agents fetch over mutual TLS with resume
+and check the hash before use; fetched files are kept within `--cache-budget`, least recently used evicted
+first. `--seed-dir` points at pre-seeded files (air-gapped installs), used only when their hash matches.
+
+### Status and courtesy
+
+The heartbeat reports CPU, memory, accelerator where detectable, OS, free memory, loaded models and their
+state, requests in flight, and on macOS input idle time and battery. Everything a machine reports is
+untrusted: text is cut to a fixed character set and length on arrival, names and hashes must match fixed
+patterns, and nothing a machine chose reaches the route record or a response header.
+
+A `server` always serves. A `laptop` serves only when its person has been away `--idle-after` (5 min) and it
+is on mains; idle time it cannot read counts as busy. When the person returns it refuses new requests (the
+coordinator tries another machine), lets in-flight ones finish for up to `--drain-limit`, then unloads.
+
+### Placement and routing
+
+Each registered model has `min_replicas` to `max_replicas` (`pool.models`), placed on approved, eligible
+machines with memory for size × `pool.safety_factor`. A machine that leaves or stops being eligible loses its
+models, which are placed again. When requests wait longer than `pool.scale_up_wait`, one more replica goes on
+an idle machine; after `pool.scale_down_after` without such waits, one replica above the minimum is removed
+from a machine with nothing in flight, laptops first.
+
+A request goes to the ready machine with the fewest in flight (ties to the least recently used). When all are
+at their slot limit it waits up to `pool.queue_wait`. A machine that gives no answer header within
+`pool.answer_timeout`, breaks a connection or fails a keep-alive check is rested for `pool.cooldown`. A
+failure before the answer header is retried once on another machine; nothing has reached the client then.
+No ready machine is "unavailable", and the gateway's own fallback rule decides.
+
+### Gateway integration
+
+Backend kind `pool` speaks the OpenAI style. It is the same backend client as every other kind with the
+coordinator as its transport, so routing, translation, error handling, stream accounting and fallback are the
+gateway's own. The route record's `machine` field holds the coordinator-issued id of the machine that answered.
+
+Not done yet: the evals choosing what the pool keeps loaded, and running evals on idle machines.
 
 ## Evals and evidence-based routing (Phases 3 and 4, planned)
 

@@ -330,7 +330,12 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	backends, err := backend.NewSet(backend.Options{Config: cfg, UserAgent: "songbird/" + version.Get().Version})
+	poolRT, stopPool, err := startPool(ctx, cfg, st, logger)
+	if err != nil {
+		return err
+	}
+	defer stopPool()
+	backends, err := backend.NewSet(backend.Options{Config: cfg, UserAgent: "songbird/" + version.Get().Version, PoolTransport: poolRT})
 	if err != nil {
 		return err
 	}

@@ -76,6 +76,8 @@ type Options struct {
 	Getenv    func(string) string // os.Getenv when nil
 	UserAgent string              // "songbird/<version>"
 	Now       func() time.Time    // time.Now when nil
+	// PoolTransport carries requests for `pool` backends (the coordinator).
+	PoolTransport http.RoundTripper
 }
 
 // Set is every configured backend plus their health.
@@ -102,6 +104,14 @@ func NewSet(o Options) (*Set, error) {
 		health:  newHealth(cfg.Limits.BackendFailures, cfg.Limits.BackendCooldown.D(), now),
 	}
 	for _, b := range cfg.Backends {
+		if b.Kind == config.KindPool {
+			c, err := newPoolClient(b, o.UserAgent, o.PoolTransport)
+			if err != nil {
+				return nil, err
+			}
+			s.clients[b.ID] = c
+			continue
+		}
 		cred, err := readCredential(b, getenv)
 		if err != nil {
 			return nil, err
@@ -180,7 +190,9 @@ func (s *Set) Report(id string, ok bool) { s.health.report(id, ok) }
 // CloseIdle closes idle connections of every client.
 func (s *Set) CloseIdle() {
 	for _, c := range s.clients {
-		c.transport.CloseIdleConnections()
+		if c.transport != nil {
+			c.transport.CloseIdleConnections()
+		}
 	}
 }
 
