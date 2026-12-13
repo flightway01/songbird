@@ -80,6 +80,9 @@ func Build(ctx context.Context, l Layout, o BuildOptions) (Manifest, []Task, err
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
+	if !filepath.IsAbs(l.Dir) {
+		return Manifest{}, nil, fmt.Errorf("data directory %q is not an absolute path", l.Dir)
+	}
 	ad, err := Adapter(o.Repo.Lang)
 	if err != nil {
 		return Manifest{}, nil, err
