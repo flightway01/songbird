@@ -66,6 +66,7 @@ type Config struct {
 	Timeouts Timeouts  `yaml:"timeouts"`
 	Backends []Backend `yaml:"backends"`
 	Routing  Routing   `yaml:"routing"`
+	Pool     Pool      `yaml:"pool"`
 }
 
 // Server is the listener.
@@ -242,5 +243,6 @@ func Default() *Config {
 			StreamIdle: Duration(60 * time.Second),
 			Total:      Duration(30 * time.Minute),
 		},
+		Pool: DefaultPool(),
 	}
 }

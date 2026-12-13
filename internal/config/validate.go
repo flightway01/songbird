@@ -34,12 +34,13 @@ func (c *Config) normalize() {
 			if b.Sampling == "" {
 				b.Sampling = SamplingDrop
 			}
-		case KindOpenAI:
+		case KindOpenAI, KindPool:
 			if b.MaxTokensField == "" {
 				b.MaxTokensField = MaxTokensField
 			}
 		}
 	}
+	c.Pool.normalize()
 	for i := range c.Routing.Rules {
 		if c.Routing.Rules[i].Fallback == "" {
 			c.Routing.Rules[i].Fallback = FallbackNone
@@ -150,14 +151,21 @@ func (c *Config) Validate() Errors {
 				seen[b.ID] = i
 			}
 		}
-		if b.Kind != KindOpenAI && b.Kind != KindAnthropic {
-			add(p+".kind", "must be openai or anthropic, got %q", b.Kind)
+		isPool := b.Kind == KindPool
+		switch {
+		case isPool && !c.Pool.Enabled:
+			add(p+".kind", "pool needs pool.enabled: true")
+		case isPool && (b.BaseURL != "" || b.HasCredential()):
+			add(p, "a pool backend takes no base_url or credential; the coordinator reaches the machines")
+		case b.Kind != KindOpenAI && b.Kind != KindAnthropic && !isPool:
+			add(p+".kind", "must be openai or anthropic (or pool), got %q", b.Kind)
 		}
 		if !slices.Contains([]string{WhereOwn, WhereRented, WhereFrontier}, b.Where) {
 			add(p+".where", "must be own, rented or frontier, got %q", b.Where)
 		}
 		u, urlErr := url.Parse(b.BaseURL)
 		switch {
+		case isPool:
 		case b.BaseURL == "":
 			add(p+".base_url", "required")
 		case urlErr != nil:
@@ -217,6 +225,8 @@ func (c *Config) Validate() Errors {
 			add(p+".base_url", "sends a credential over plain http to a non-loopback host; use https, or set allow_insecure: true")
 		}
 	}
+
+	c.Pool.validate(add)
 
 	// routing
 	rseen := map[string]int{}
