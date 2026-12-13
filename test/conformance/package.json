@@ -1,0 +1,17 @@
+{
+  "name": "songbird-conformance",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Client-library conformance tests for OpenAI- and Anthropic-style endpoints",
+  "type": "module",
+  "scripts": {
+    "test": "node --test --test-isolation=none --test-timeout=180000 conformance.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.20.0",
+    "openai": "7.74.0"
+  }
+}
