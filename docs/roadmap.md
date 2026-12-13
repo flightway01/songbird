@@ -7,23 +7,25 @@ its code exists. Update the Status column as phases land.
 |---|---|---|---|
 | 0 | **Foundation:** one repository, tests, automatic checks, no secrets | A fresh copy builds and passes tests with one command | Done (12 Dec 2026) |
 | 1 | **Gateway:** endpoint, API keys, a logged reason per route | Existing coding tools work through it unchanged, under load | In progress |
-| 2 | **Compute pool:** agent, coordinator, enrolment, model delivery, health | Several machines answer as one endpoint; unplugging one loses no other request; a laptop in use is left alone | Not started |
-| 3 | **Evals from real code**, run on the pool when idle | A repeatable eval on three real repos where a strong model clearly beats a weak one | Not started |
+| 2 | **Compute pool:** agent, coordinator, enrolment, model delivery, health | Several machines answer as one endpoint; unplugging one loses no other request; a laptop in use is left alone | In progress |
+| 3 | **Evals from real code**, run on the pool when idle | A repeatable eval on three real repos where a strong model clearly beats a weak one | In progress |
 | 4 | **Routing and placement on evidence** | On held-back tasks, routed traffic matches frontier-only quality at a measured lower cost | Not started |
 | 5 | **Company controls:** single sign-on, roles, budgets, audit log, rules for which machines may see which repos | A security reviewer's checklist passes | Not started |
 | 6 | **Made to sell:** admin console, signed installers, rollout through device-management tools, licence keys, offline install, docs | An outsider installs it from the docs alone | Not started |
 | 7 | **Pilot** | The pilot team keeps using it | Not started |
 
-Phases 2 and 3 can run side by side once 1 is done.
+Phases 2 and 3 were planned to start once 1 was done. They were started early, on 13 Dec 2026,
+alongside the gateway's last slice, each in its own working copy; they are merged only after the
+gateway work they touch has landed.
 
 ## Phase 1 in slices
 
-| Slice | Contents |
-|---|---|
-| 1a | Config, storage, API keys, the server shell, limits, health, the route record |
-| 1b | Backends, same-protocol relay with streaming, routing policy, fallback, reasons |
-| 1c | Translation between the two inbound protocols, both directions, with streaming and tool calls |
-| 1d | Proof: official client libraries and a real coding tool through the gateway, a load test, a security review |
+| Slice | Contents | Status |
+|---|---|---|
+| 1a | Config, storage, API keys, the server shell, limits, health, the route record | Done |
+| 1b | Backends, same-protocol relay with streaming, routing policy, fallback, reasons | Done |
+| 1c | Translation between the two inbound protocols, both directions, with streaming and tool calls | Done |
+| 1d | Proof: official client libraries and a real coding tool through the gateway, a load test, a security review | In progress: client libraries pass in all four client-and-backend combinations; the coding tool, load test and security review are under way |
 
 ## What the prototype already showed
 
