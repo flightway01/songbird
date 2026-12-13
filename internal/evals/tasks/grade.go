@@ -32,6 +32,7 @@ type TestRun struct {
 	Output     string
 	Duration   time.Duration
 	Err        error // could not run at all
+	Slept      int   // runs thrown away because the machine slept
 }
 
 // RunTests runs u's tests on a fresh copy of the snapshot with file (a
@@ -40,9 +41,24 @@ func (e *Engine) RunTests(ctx context.Context, u lang.Unit, file string, content
 	return e.runTests(ctx, u, file, content, false)
 }
 
-// runTests with warm set writes the build cache back as the warm cache.
-// Only runs of the repository's own, unmodified code may do that.
+// runTests runs the tests again when the machine slept during a run: the
+// result of such a run (a timeout, most likely) says nothing about the code.
+// With warm set the build cache is written back as the warm cache; only
+// runs of the repository's own, unmodified code may do that.
 func (e *Engine) runTests(ctx context.Context, u lang.Unit, file string, content []byte, warm bool) TestRun {
+	slept := 0
+	for {
+		sp := startSpan()
+		tr := e.runTestsOnce(ctx, u, file, content, warm)
+		if sp.slept() == 0 || slept == maxSleepRetries || ctx.Err() != nil {
+			tr.Slept = slept
+			return tr
+		}
+		slept++
+	}
+}
+
+func (e *Engine) runTestsOnce(ctx context.Context, u lang.Unit, file string, content []byte, warm bool) TestRun {
 	warmDir := e.Layout.WarmCache(e.Repo, e.Tree)
 	ws, cleanup, err := e.Layout.workspace(e.Layout.Snapshot(e.Repo, e.Tree), warmDir, e.Adapter.UsesCache())
 	if err != nil {
@@ -88,6 +104,8 @@ type Grade struct {
 	Detail   string
 	Output   string // test output, kept in the data directory only
 	Duration time.Duration
+	// Slept counts test runs thrown away because the machine slept.
+	Slept int
 	// Err is set when the engine itself failed (sandbox, copy, toolchain):
 	// the answer was not graded at all.
 	Err error
@@ -120,7 +138,7 @@ func (e *Engine) GradeCode(ctx context.Context, t Task, code string) Grade {
 		return Grade{Reason: "does-not-fit", Detail: oneLine(err.Error())}
 	}
 	tr := e.RunTests(ctx, t.Unit, t.Unit.File, file)
-	g := Grade{Output: tr.Output, Duration: tr.Duration}
+	g := Grade{Output: tr.Output, Duration: tr.Duration, Slept: tr.Slept}
 	switch {
 	case tr.Err != nil:
 		g.Reason, g.Detail, g.Err = "error", oneLine(tr.Err.Error()), tr.Err
