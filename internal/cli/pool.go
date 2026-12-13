@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -290,6 +291,9 @@ const agentUsage = `usage:
   agent run exits non-zero when the coordinator refuses this machine's certificate
   (revoked, or expired); it stops its engines first. Re-enrol with a new invite.`
 
+// guardMode is the hidden `songbird agent` mode for the engine guard.
+const guardMode = "__engine-guard"
+
 type listFlag []string
 
 func (l *listFlag) String() string     { return strings.Join(*l, ",") }
@@ -300,6 +304,14 @@ func runAgent(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if len(args) > 0 && isHelp(args[0]) {
 		fmt.Fprintln(stdout, agentUsage)
 		return ExitOK
+	}
+	if len(args) == 2 && args[0] == guardMode {
+		// Hidden: the engine guard the agent starts beside each engine.
+		pgid, err := strconv.Atoi(args[1])
+		if err != nil {
+			return ExitUsage
+		}
+		return agent.RunGuard(os.Stdin, pgid, 10*time.Second, stderr)
 	}
 	if len(args) == 0 || (args[0] != "join" && args[0] != "run") {
 		fmt.Fprintln(stderr, agentUsage)
@@ -362,9 +374,15 @@ func runAgent(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		pr = [2]int{a, b}
 	}
 	logger := gateway.NewLogger(stderr, *level, "text")
+	self, err := os.Executable()
+	if err != nil {
+		fmt.Fprintf(stderr, "songbird agent run: cannot find this program to start the engine guard: %v\n", err)
+		return ExitError
+	}
+	guard := func(pgid int) *exec.Cmd { return exec.Command(self, "agent", guardMode, strconv.Itoa(pgid)) }
 	o := agent.Options{
 		DataDir:      *dataDir,
-		Launcher:     agent.ExecLauncher{Path: *engine, Args: engineArgs, LogDir: *dataDir + "/logs"},
+		Launcher:     agent.ExecLauncher{Path: *engine, Args: engineArgs, LogDir: *dataDir + "/logs", Guard: guard},
 		Logger:       logger,
 		Seeds:        seeds,
 		CacheBudget:  *cacheBudget,

@@ -54,6 +54,9 @@ type ExecLauncher struct {
 	LogCap  int64 // bytes per log file; default 4 MB
 	Env     []string
 	Timeout time.Duration
+	// Guard, when set, starts a guard beside each engine that stops it if
+	// the agent dies (see RunGuard).
+	Guard GuardCommand
 }
 
 type execProc struct {
@@ -61,6 +64,9 @@ type execProc struct {
 	done chan struct{}
 	log  *cappedFile
 }
+
+// signal sends sig to the engine's whole process group.
+func (p *execProc) signal(sig syscall.Signal) { syscall.Kill(-p.cmd.Process.Pid, sig) }
 
 func (p *execProc) Done() <-chan struct{} { return p.done }
 
@@ -70,11 +76,11 @@ func (p *execProc) Stop() {
 		return
 	default:
 	}
-	p.cmd.Process.Signal(syscall.SIGTERM)
+	p.signal(syscall.SIGTERM)
 	select {
 	case <-p.done:
 	case <-time.After(10 * time.Second):
-		p.cmd.Process.Kill()
+		p.signal(syscall.SIGKILL)
 		<-p.done
 	}
 }
@@ -99,6 +105,7 @@ func (l ExecLauncher) Launch(spec EngineSpec) (Process, error) {
 		return nil, err
 	}
 	cmd.Stdout, cmd.Stderr = lf, lf
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // its own group, stopped as one
 	if err := cmd.Start(); err != nil {
 		lf.Close()
 		return nil, err
@@ -106,8 +113,22 @@ func (l ExecLauncher) Launch(spec EngineSpec) (Process, error) {
 	p := &execProc{cmd: cmd, done: make(chan struct{}), log: lf}
 	pidFile := l.pidFile(model)
 	os.WriteFile(pidFile, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600)
+	var g *guard
+	if l.Guard != nil {
+		var err error
+		if g, err = startGuard(l.Guard, cmd.Process.Pid, filepath.Join(l.LogDir, "engine-"+model+".guard.log")); err != nil {
+			p.signal(syscall.SIGKILL)
+			cmd.Wait()
+			os.Remove(pidFile)
+			lf.Close()
+			return nil, fmt.Errorf("starting the engine's guard: %w", err)
+		}
+	}
 	go func() {
 		cmd.Wait()
+		if g != nil {
+			g.release()
+		}
 		os.Remove(pidFile)
 		lf.Close()
 		close(p.done)
@@ -136,7 +157,7 @@ func (l ExecLauncher) Reap() int {
 		if err != nil || !strings.Contains(string(out), l.Path) {
 			continue
 		}
-		if syscall.Kill(pid, syscall.SIGTERM) == nil {
+		if syscall.Kill(-pid, syscall.SIGTERM) == nil || syscall.Kill(pid, syscall.SIGTERM) == nil {
 			n++
 		}
 	}

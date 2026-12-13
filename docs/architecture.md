@@ -325,7 +325,9 @@ desired models down; no heartbeat for `pool.machine_timeout` marks the machine o
 ### Engine and models
 
 The agent runs llama.cpp's `llama-server` (on PATH or `--engine`), one process per loaded model, on loopback,
-health-checked, restarted with backoff, stopped when unloaded; its output goes to a size-capped log file on
+health-checked, restarted with backoff, stopped when unloaded. Each engine runs in its own process group with
+a guard beside it (the same binary in a hidden mode) holding a pipe from the agent; if the agent dies, even by
+SIGKILL, the pipe closes and the guard stops the engine's group, and the agent's next start reaps any leftover; its output goes to a size-capped log file on
 the machine, never to the coordinator. `songbird models add <file> --name X` registers a file by size and
 SHA-256 and links it (never copies it) into the coordinator's store. Agents fetch over mutual TLS with resume
 and check the hash before use; fetched files are kept within `--cache-budget`, least recently used evicted
