@@ -366,3 +366,42 @@ backends:
 		`backends[1].anthropic_version: "bad version!" is not a version string`,
 	)
 }
+
+func TestTranslationSettings(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(writeFile(t, `
+backends:
+  - {id: an, kind: anthropic, base_url: "https://example.com", where: frontier, models: [a]}
+  - {id: oa, kind: openai, base_url: "http://127.0.0.1/v1", where: own, models: [m]}
+  - {id: ob, kind: openai, base_url: "http://127.0.0.1/v1", where: own, models: [m], stream_usage: false, max_tokens_field: max_completion_tokens}
+`), noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	an, _ := cfg.Backend("an")
+	oa, _ := cfg.Backend("oa")
+	ob, _ := cfg.Backend("ob")
+	if an.DefaultMaxTokens != DefaultMaxTokens || an.Sampling != SamplingDrop || an.MaxTokensField != "" {
+		t.Errorf("anthropic defaults: %+v", an)
+	}
+	if oa.MaxTokensField != MaxTokensField || !oa.WantsStreamUsage() || oa.Sampling != "" || oa.DefaultMaxTokens != 0 {
+		t.Errorf("openai defaults: %+v", oa)
+	}
+	if ob.MaxTokensField != MaxCompletionField || ob.WantsStreamUsage() {
+		t.Errorf("openai settings: %+v", ob)
+	}
+	got := errorsOf(t, `
+backends:
+  - {id: a, kind: openai, base_url: "http://127.0.0.1/v1", where: own, models: [m], default_max_tokens: 5, sampling: keep, max_tokens_field: tokens}
+  - {id: b, kind: anthropic, base_url: "http://127.0.0.1", where: own, models: [m], max_tokens_field: max_tokens, stream_usage: true, sampling: maybe, default_max_tokens: -1}
+`)
+	wantAll(t, got,
+		"backends[0].default_max_tokens: only applies to anthropic backends",
+		"backends[0].sampling: only applies to anthropic backends",
+		`backends[0].max_tokens_field: must be max_tokens or max_completion_tokens, got "tokens"`,
+		"backends[1].max_tokens_field: only applies to openai backends",
+		"backends[1].stream_usage: only applies to openai backends",
+		`backends[1].sampling: must be drop or keep, got "maybe"`,
+		"backends[1].default_max_tokens: must be positive",
+	)
+}

@@ -1,0 +1,72 @@
+{
+  "client": "openai",
+  "model": "backend-model",
+  "options": {
+    "DefaultMaxTokens": 1000,
+    "KeepSampling": false,
+    "MaxTokensField": "",
+    "StreamUsage": false
+  },
+  "in": {
+    "model": "songbird",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    },
+    "max_tokens": 256,
+    "stop": "END",
+    "user": "u-42",
+    "messages": [
+      {
+        "role": "system",
+        "content": "Be brief."
+      },
+      {
+        "role": "developer",
+        "content": [
+          {
+            "type": "text",
+            "text": "Answer in English."
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": "Hello"
+      }
+    ]
+  },
+  "want": {
+    "max_tokens": 256,
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "Hello",
+            "type": "text"
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "metadata": {
+      "user_id": "u-42"
+    },
+    "model": "backend-model",
+    "stop_sequences": [
+      "END"
+    ],
+    "stream": true,
+    "system": [
+      {
+        "text": "Be brief.",
+        "type": "text"
+      },
+      {
+        "text": "Answer in English.",
+        "type": "text"
+      }
+    ]
+  },
+  "adjusted": null
+}

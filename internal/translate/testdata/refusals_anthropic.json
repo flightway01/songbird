@@ -1,0 +1,21 @@
+[
+ {"name":"document","body":{"model":"m","max_tokens":10,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/plain","data":"x"}}]}]},"field":"messages[0].content[0].type"},
+ {"name":"assistant_document","body":{"model":"m","max_tokens":10,"messages":[{"role":"assistant","content":[{"type":"document","source":{}}]}]},"field":"messages[0].content[0].type"},
+ {"name":"server_tool","body":{"model":"m","max_tokens":10,"tools":[{"type":"web_search_20260318","name":"web_search"}],"messages":[{"role":"user","content":"hi"}]},"field":"tools[0].type"},
+ {"name":"builtin_tool","body":{"model":"m","max_tokens":10,"tools":[{"type":"bash_20250124","name":"bash"}],"messages":[{"role":"user","content":"hi"}]},"field":"tools[0].type"},
+ {"name":"mcp_servers","body":{"model":"m","max_tokens":10,"mcp_servers":[{"type":"url","url":"https://example.com","name":"x"}],"messages":[{"role":"user","content":"hi"}]},"field":"mcp_servers"},
+ {"name":"container","body":{"model":"m","max_tokens":10,"container":"c","messages":[{"role":"user","content":"hi"}]},"field":"container"},
+ {"name":"context_management","body":{"model":"m","max_tokens":10,"context_management":{"edits":[]},"messages":[{"role":"user","content":"hi"}]},"field":"context_management"},
+ {"name":"server_tool_block","body":{"model":"m","max_tokens":10,"messages":[{"role":"assistant","content":[{"type":"server_tool_use","id":"s","name":"web_search","input":{}}]}]},"field":"messages[0].content[0].type"},
+ {"name":"search_result","body":{"model":"m","max_tokens":10,"messages":[{"role":"user","content":[{"type":"search_result","source":"x","title":"t","content":[]}]}]},"field":"messages[0].content[0].type"},
+ {"name":"image_in_tool_result","body":{"model":"m","max_tokens":10,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"image","source":{"type":"url","url":"https://x/y.png"}}]}]}]},"field":"messages[0].content[0].content[0].type"},
+ {"name":"file_image","body":{"model":"m","max_tokens":10,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"file","file_id":"f"}}]}]},"field":"messages[0].content[0].source.type"},
+ {"name":"unknown_role","body":{"model":"m","max_tokens":10,"messages":[{"role":"tool","content":"hi"}]},"field":"messages[0].role"},
+ {"name":"unknown_message_field","body":{"model":"m","max_tokens":10,"messages":[{"role":"user","content":"hi","name":"x"}]},"field":"messages[0].name"},
+ {"name":"format_not_schema","body":{"model":"m","max_tokens":10,"output_config":{"format":{"type":"regex"}},"messages":[{"role":"user","content":"hi"}]},"field":"output_config.format"},
+ {"name":"missing_max_tokens","body":{"model":"m","messages":[{"role":"user","content":"hi"}]},"field":"max_tokens"},
+ {"name":"tool_without_schema","body":{"model":"m","max_tokens":10,"tools":[{"name":"f"}],"messages":[{"role":"user","content":"hi"}]},"field":"tools[0].input_schema"},
+ {"name":"tool_choice_without_tools","body":{"model":"m","max_tokens":10,"tool_choice":{"type":"any"},"messages":[{"role":"user","content":"hi"}]},"field":"tool_choice"},
+ {"name":"system_image","body":{"model":"m","max_tokens":10,"system":[{"type":"image"}],"messages":[{"role":"user","content":"hi"}]},"field":"system[0].type"},
+ {"name":"not_json","body":[1,2],"field":"body"}
+]

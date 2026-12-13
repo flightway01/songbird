@@ -1,0 +1,89 @@
+{
+  "client": "openai",
+  "model": "backend-model",
+  "options": {
+    "DefaultMaxTokens": 4096,
+    "KeepSampling": false,
+    "MaxTokensField": "",
+    "StreamUsage": false
+  },
+  "in": {
+    "model": "songbird",
+    "temperature": 0.2,
+    "top_p": 0.9,
+    "seed": 7,
+    "frequency_penalty": 0.5,
+    "presence_penalty": 0.1,
+    "logit_bias": {
+      "50256": -100
+    },
+    "reasoning_effort": "minimal",
+    "store": false,
+    "n": 1,
+    "logprobs": false,
+    "modalities": [
+      "text"
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "name": "alice",
+        "content": "Hi"
+      },
+      {
+        "role": "assistant",
+        "content": "Hello",
+        "reasoning_content": "thought"
+      },
+      {
+        "role": "user",
+        "content": "Bye"
+      }
+    ]
+  },
+  "want": {
+    "max_tokens": 4096,
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "Hi",
+            "type": "text"
+          }
+        ],
+        "role": "user"
+      },
+      {
+        "content": [
+          {
+            "text": "Hello",
+            "type": "text"
+          }
+        ],
+        "role": "assistant"
+      },
+      {
+        "content": [
+          {
+            "text": "Bye",
+            "type": "text"
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "model": "backend-model"
+  },
+  "adjusted": [
+    "frequency_penalty",
+    "logit_bias",
+    "messages.name",
+    "messages.reasoning_content",
+    "presence_penalty",
+    "reasoning_effort",
+    "seed",
+    "store",
+    "temperature",
+    "top_p"
+  ]
+}

@@ -1,0 +1,236 @@
+{
+  "client": "openai",
+  "model": "backend-model",
+  "options": {
+    "DefaultMaxTokens": 1000,
+    "KeepSampling": false,
+    "MaxTokensField": "",
+    "StreamUsage": false
+  },
+  "in": {
+    "model": "songbird",
+    "max_completion_tokens": 500,
+    "parallel_tool_calls": false,
+    "tool_choice": "required",
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Weather for a city",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ]
+          },
+          "strict": true
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_time",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "tz": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": "Weather and time in Paris?"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"Paris\"}"
+            }
+          },
+          {
+            "id": "call_2",
+            "type": "function",
+            "function": {
+              "name": "get_time",
+              "arguments": "{\"tz\":\"Europe/Paris\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_1",
+        "content": "18C, cloudy"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_2",
+        "content": "[tool error] time service down"
+      },
+      {
+        "role": "user",
+        "content": "And tomorrow?"
+      },
+      {
+        "role": "assistant",
+        "content": "Let me check.",
+        "tool_calls": [
+          {
+            "id": "call_3",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": ""
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_3",
+        "content": [
+          {
+            "type": "text",
+            "text": "20C, "
+          },
+          {
+            "type": "text",
+            "text": "sunny"
+          }
+        ]
+      }
+    ]
+  },
+  "want": {
+    "max_tokens": 500,
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "Weather and time in Paris?",
+            "type": "text"
+          }
+        ],
+        "role": "user"
+      },
+      {
+        "content": [
+          {
+            "id": "call_1",
+            "input": {
+              "city": "Paris"
+            },
+            "name": "get_weather",
+            "type": "tool_use"
+          },
+          {
+            "id": "call_2",
+            "input": {
+              "tz": "Europe/Paris"
+            },
+            "name": "get_time",
+            "type": "tool_use"
+          }
+        ],
+        "role": "assistant"
+      },
+      {
+        "content": [
+          {
+            "content": "18C, cloudy",
+            "tool_use_id": "call_1",
+            "type": "tool_result"
+          },
+          {
+            "content": "time service down",
+            "is_error": true,
+            "tool_use_id": "call_2",
+            "type": "tool_result"
+          },
+          {
+            "text": "And tomorrow?",
+            "type": "text"
+          }
+        ],
+        "role": "user"
+      },
+      {
+        "content": [
+          {
+            "text": "Let me check.",
+            "type": "text"
+          },
+          {
+            "id": "call_3",
+            "input": {},
+            "name": "get_weather",
+            "type": "tool_use"
+          }
+        ],
+        "role": "assistant"
+      },
+      {
+        "content": [
+          {
+            "content": "20C, sunny",
+            "tool_use_id": "call_3",
+            "type": "tool_result"
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "model": "backend-model",
+    "tool_choice": {
+      "disable_parallel_tool_use": true,
+      "type": "any"
+    },
+    "tools": [
+      {
+        "description": "Weather for a city",
+        "input_schema": {
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ],
+          "type": "object"
+        },
+        "name": "get_weather",
+        "strict": true
+      },
+      {
+        "input_schema": {
+          "properties": {
+            "tz": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "get_time"
+      }
+    ]
+  },
+  "adjusted": null
+}

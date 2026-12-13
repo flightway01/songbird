@@ -1,0 +1,70 @@
+{
+  "client": "openai",
+  "model": "backend-model",
+  "options": {
+    "DefaultMaxTokens": 1000,
+    "KeepSampling": false,
+    "MaxTokensField": "",
+    "StreamUsage": false
+  },
+  "in": {
+    "model": "songbird",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Compare these."
+          },
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "data:image/png;base64,iVBORw0KGgo="
+            }
+          },
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "https://example.com/cat.jpg",
+              "detail": "high"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "want": {
+    "max_tokens": 1000,
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "Compare these.",
+            "type": "text"
+          },
+          {
+            "source": {
+              "data": "iVBORw0KGgo=",
+              "media_type": "image/png",
+              "type": "base64"
+            },
+            "type": "image"
+          },
+          {
+            "source": {
+              "type": "url",
+              "url": "https://example.com/cat.jpg"
+            },
+            "type": "image"
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "model": "backend-model"
+  },
+  "adjusted": [
+    "image_url.detail"
+  ]
+}

@@ -22,8 +22,22 @@ var (
 // normalize fills values a file may leave out.
 func (c *Config) normalize() {
 	for i := range c.Backends {
-		if c.Backends[i].Kind == KindAnthropic && c.Backends[i].AnthropicVersion == "" {
-			c.Backends[i].AnthropicVersion = DefaultAnthropicVersion
+		b := &c.Backends[i]
+		switch b.Kind {
+		case KindAnthropic:
+			if b.AnthropicVersion == "" {
+				b.AnthropicVersion = DefaultAnthropicVersion
+			}
+			if b.DefaultMaxTokens == 0 {
+				b.DefaultMaxTokens = DefaultMaxTokens
+			}
+			if b.Sampling == "" {
+				b.Sampling = SamplingDrop
+			}
+		case KindOpenAI:
+			if b.MaxTokensField == "" {
+				b.MaxTokensField = MaxTokensField
+			}
 		}
 	}
 	for i := range c.Routing.Rules {
@@ -176,6 +190,23 @@ func (c *Config) Validate() Errors {
 		} else if b.AnthropicVersion != "" && !versionRe.MatchString(b.AnthropicVersion) {
 			add(p+".anthropic_version", "%q is not a version string such as %q", b.AnthropicVersion, DefaultAnthropicVersion)
 		}
+		onlyFor := func(field, kind string, set bool) bool {
+			if set && b.Kind != kind && (b.Kind == KindOpenAI || b.Kind == KindAnthropic) {
+				add(p+"."+field, "only applies to %s backends", kind)
+				return false
+			}
+			return set
+		}
+		if onlyFor("default_max_tokens", KindAnthropic, b.DefaultMaxTokens != 0) && b.DefaultMaxTokens < 0 {
+			add(p+".default_max_tokens", "must be positive")
+		}
+		if onlyFor("sampling", KindAnthropic, b.Sampling != "") && b.Sampling != SamplingDrop && b.Sampling != SamplingKeep {
+			add(p+".sampling", "must be drop or keep, got %q", b.Sampling)
+		}
+		if onlyFor("max_tokens_field", KindOpenAI, b.MaxTokensField != "") && b.MaxTokensField != MaxTokensField && b.MaxTokensField != MaxCompletionField {
+			add(p+".max_tokens_field", "must be max_tokens or max_completion_tokens, got %q", b.MaxTokensField)
+		}
+		onlyFor("stream_usage", KindOpenAI, b.StreamUsage != nil)
 		if b.CredentialEnv != "" && b.CredentialFile != "" {
 			add(p, "set credential_env or credential_file, not both")
 		}

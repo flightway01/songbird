@@ -79,7 +79,7 @@ All server-side parts ship in one Go binary, `songbird`, with a subcommand per r
 |---|---|---|
 | `POST /v1/chat/completions` | OpenAI | Streaming and not, tool calls |
 | `POST /v1/messages` | Anthropic | Streaming and not, tool use |
-| `POST /v1/messages/count_tokens` | Anthropic | Passed through when the route lands on an Anthropic-style backend; otherwise an estimate, flagged as one |
+| `POST /v1/messages/count_tokens` | Anthropic | Passed through when the route lands on an Anthropic-style backend; otherwise a local estimate from the request size (about four bytes a token, images at a flat rate), flagged with `x-songbird-estimate: true`. No backend is contacted for an estimate. |
 | `GET /v1/models` | Both | The virtual model plus what the key may address directly |
 | `GET /healthz` | | Process is up. No key needed. |
 | `GET /readyz` | | Storage reachable and config loaded. No key needed; says only ready or not. |
@@ -98,6 +98,10 @@ The model name a client sends selects behaviour:
 
 `x-songbird-request-id`, `x-songbird-backend`, `x-songbird-model`, `x-songbird-rule`, `x-songbird-reason`.
 They are set before the first byte of the body, streamed or not.
+
+Also, when they apply: `x-songbird-adjusted` lists, comma-separated, the fields dropped to translate the
+request (and, for an answer that is not streamed, the answer); `x-songbird-estimate: true` marks a token
+count the gateway estimated; `x-songbird-upstream-request-id` carries the backend's own request id.
 
 ### Backends
 
@@ -123,6 +127,24 @@ config; nothing in a client request can name a URL.
 Translation covers text, system prompts, images, tool definitions, tool calls and results, stop reasons, usage
 counts, and the streaming event formats. What cannot be translated faithfully is refused with a clear error,
 not approximated silently.
+
+Each part of a request is translated, adjusted or refused:
+
+- **Adjusted** means dropped and listed in `x-songbird-adjusted` and the route record, never silently: for
+  example sampling settings an Anthropic-style backend's API version rejects (a per-backend `sampling`
+  switch), `top_k` and cache markers toward OpenAI-style backends, reasoning blocks in the history, and
+  reasoning text in an answer (no reasoning block is invented). Parts dropped from an answer after a stream
+  has started can no longer go in a header; they are in the route record.
+- **Refused** is a 400 in the client's protocol naming the field, before that backend is contacted: more
+  than one choice, log probabilities, audio, server-side tools, MCP servers, documents and files, JSON mode
+  without a schema, and any content block or message type the gateway does not recognise. A refusal is per
+  target: when the rule allows fallback, a later target that needs no translation is still tried.
+
+Two protocol gaps are bridged rather than refused. An Anthropic-style backend requires an output limit, so
+an OpenAI-style request without one gets the backend's `default_max_tokens`. OpenAI-style tool messages
+have no error flag, so an Anthropic-style `is_error` result travels as content starting `[tool error] `,
+and that prefix is read back as the flag on the way in. A backend error, whole or mid-stream, reaches the
+client with its status and message in the client's protocol.
 
 The client's key is never sent to a backend. A backend's credential is never sent to a client. Hop-by-hop
 headers are dropped and only a short allow-list of headers is forwarded.
@@ -192,9 +214,10 @@ All are configurable. A client that disconnects cancels the backend request.
 ### The route record
 
 One JSON line per request: time, request id, key id, team, protocol, endpoint, streaming, model asked for,
-repo, task, rule, backend, backend kind, where it runs, model, reason, what it fell back from, status,
-backend status, time to first byte, total time, tokens in and out when the backend reports them, bytes in
-and out, and an error class.
+repo, task, rule, backend, backend kind, where it runs, model, reason, what it fell back from, relay mode
+(passthrough, translated or estimate), the names of adjusted fields, status, backend status, time to first
+byte, total time, tokens in and out and cache-read and cache-write tokens when the backend reports them,
+bytes in and out, and an error class.
 
 Never recorded: prompts, completions, tool arguments, key secrets, backend credentials. Health checks are not
 recorded either, so probes do not flood the log.

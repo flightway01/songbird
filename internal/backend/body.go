@@ -82,6 +82,10 @@ func ParseBody(raw []byte) (*Body, error) {
 	return body, nil
 }
 
+// Raw returns the body exactly as the client sent it. It must not be
+// modified.
+func (b *Body) Raw() []byte { return b.raw }
+
 // WithModel returns the body with only the model value replaced. Every
 // other byte is the client's.
 func (b *Body) WithModel(model string) []byte {

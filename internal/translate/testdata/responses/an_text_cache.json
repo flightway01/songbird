@@ -1,0 +1,53 @@
+{
+  "client": "openai",
+  "in": {
+    "id": "msg_01",
+    "type": "message",
+    "role": "assistant",
+    "model": "backend-model",
+    "content": [
+      {
+        "type": "text",
+        "text": "Hello "
+      },
+      {
+        "type": "text",
+        "text": "there."
+      }
+    ],
+    "stop_reason": "end_turn",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 12,
+      "output_tokens": 5,
+      "cache_read_input_tokens": 100,
+      "cache_creation_input_tokens": 20
+    }
+  },
+  "want": {
+    "choices": [
+      {
+        "finish_reason": "stop",
+        "index": 0,
+        "logprobs": null,
+        "message": {
+          "content": "Hello there.",
+          "role": "assistant"
+        }
+      }
+    ],
+    "created": 1700000000,
+    "id": "msg_01",
+    "model": "backend-model",
+    "object": "chat.completion",
+    "usage": {
+      "completion_tokens": 5,
+      "prompt_tokens": 132,
+      "prompt_tokens_details": {
+        "cached_tokens": 100
+      },
+      "total_tokens": 137
+    }
+  },
+  "adjusted": null
+}

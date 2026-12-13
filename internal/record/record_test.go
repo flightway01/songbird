@@ -22,7 +22,8 @@ func TestRecordHasNoContentFields(t *testing.T) {
 		"endpoint": true, "streaming": true, "model_asked": true, "repo": true, "task": true, "rule": true,
 		"backend": true, "backend_kind": true, "where": true, "model": true, "reason": true, "fell_back_from": true,
 		"status": true, "backend_status": true, "first_byte_ms": true, "total_ms": true, "tokens_in": true,
-		"tokens_out": true, "bytes_in": true, "bytes_out": true, "error_class": true,
+		"tokens_out": true, "tokens_cache_read": true, "tokens_cache_write": true,
+		"relay_mode": true, "adjusted": true, "bytes_in": true, "bytes_out": true, "error_class": true,
 	}
 	typ := reflect.TypeFor[Record]()
 	for i := range typ.NumField() {

@@ -1,0 +1,247 @@
+{
+  "client": "anthropic",
+  "model": "backend-model",
+  "options": {
+    "DefaultMaxTokens": 0,
+    "KeepSampling": false,
+    "MaxTokensField": "",
+    "StreamUsage": false
+  },
+  "in": {
+    "model": "songbird",
+    "max_tokens": 500,
+    "tool_choice": {
+      "type": "any",
+      "disable_parallel_tool_use": true
+    },
+    "tools": [
+      {
+        "name": "get_weather",
+        "description": "Weather for a city",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        },
+        "strict": true,
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      {
+        "name": "get_time",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "tz": {
+              "type": "string"
+            }
+          }
+        },
+        "eager_input_streaming": true
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Weather and time in Paris?"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "",
+            "signature": "sig"
+          },
+          {
+            "type": "text",
+            "text": "Checking both."
+          },
+          {
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "get_weather",
+            "input": {
+              "city": "Paris"
+            }
+          },
+          {
+            "type": "tool_use",
+            "id": "toolu_2",
+            "name": "get_time",
+            "input": {
+              "tz": "Europe/Paris"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "content": "18C, cloudy"
+          },
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_2",
+            "is_error": true,
+            "content": [
+              {
+                "type": "text",
+                "text": "time service down"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": "And tomorrow?"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_3",
+            "name": "get_weather",
+            "input": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_3",
+            "content": "20C, sunny"
+          }
+        ]
+      }
+    ]
+  },
+  "want": {
+    "max_tokens": 500,
+    "messages": [
+      {
+        "content": "Weather and time in Paris?",
+        "role": "user"
+      },
+      {
+        "content": "Checking both.",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"city\":\"Paris\"}",
+              "name": "get_weather"
+            },
+            "id": "toolu_1",
+            "type": "function"
+          },
+          {
+            "function": {
+              "arguments": "{\"tz\":\"Europe/Paris\"}",
+              "name": "get_time"
+            },
+            "id": "toolu_2",
+            "type": "function"
+          }
+        ]
+      },
+      {
+        "content": "18C, cloudy",
+        "role": "tool",
+        "tool_call_id": "toolu_1"
+      },
+      {
+        "content": "[tool error] time service down",
+        "role": "tool",
+        "tool_call_id": "toolu_2"
+      },
+      {
+        "content": "And tomorrow?",
+        "role": "user"
+      },
+      {
+        "content": null,
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"city\":\"Paris\"}",
+              "name": "get_weather"
+            },
+            "id": "toolu_3",
+            "type": "function"
+          }
+        ]
+      },
+      {
+        "content": "20C, sunny",
+        "role": "tool",
+        "tool_call_id": "toolu_3"
+      }
+    ],
+    "model": "backend-model",
+    "parallel_tool_calls": false,
+    "tool_choice": "required",
+    "tools": [
+      {
+        "function": {
+          "description": "Weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ],
+            "type": "object"
+          },
+          "strict": true
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "name": "get_time",
+          "parameters": {
+            "properties": {
+              "tz": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "function"
+      }
+    ]
+  },
+  "adjusted": [
+    "thinking",
+    "tools.cache_control",
+    "tools.eager_input_streaming"
+  ]
+}

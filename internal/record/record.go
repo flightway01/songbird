@@ -48,6 +48,13 @@ const (
 	ErrInternal        = "internal"
 )
 
+// Relay modes.
+const (
+	ModePassthrough = "passthrough"
+	ModeTranslated  = "translated"
+	ModeEstimate    = "estimate"
+)
+
 // Record is one request. Field order is the order written.
 type Record struct {
 	Time         time.Time `json:"time"`
@@ -68,6 +75,12 @@ type Record struct {
 	Model        string    `json:"model,omitempty"`
 	Reason       string    `json:"reason,omitempty"`
 	FellBackFrom []string  `json:"fell_back_from,omitempty"`
+	// RelayMode is how the answer was produced: passthrough, translated
+	// (the backend speaks the other protocol) or estimate (computed
+	// locally, no backend contacted).
+	RelayMode string `json:"relay_mode,omitempty"`
+	// Adjusted names the fields dropped in translation. Names only.
+	Adjusted []string `json:"adjusted,omitempty"`
 
 	Status        int    `json:"status"`
 	BackendStatus int    `json:"backend_status,omitempty"`
@@ -75,6 +88,8 @@ type Record struct {
 	TotalMS       int64  `json:"total_ms"`
 	TokensIn      *int64 `json:"tokens_in,omitempty"`
 	TokensOut     *int64 `json:"tokens_out,omitempty"`
+	CacheRead     *int64 `json:"tokens_cache_read,omitempty"`
+	CacheWrite    *int64 `json:"tokens_cache_write,omitempty"`
 	BytesIn       int64  `json:"bytes_in"`
 	BytesOut      int64  `json:"bytes_out"`
 	ErrorClass    string `json:"error_class,omitempty"`

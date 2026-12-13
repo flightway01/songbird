@@ -1,0 +1,38 @@
+{
+  "client": "openai",
+  "in": {
+    "id": "msg_04",
+    "type": "message",
+    "role": "assistant",
+    "model": "backend-model",
+    "content": [],
+    "stop_reason": "max_tokens",
+    "usage": {
+      "input_tokens": 3,
+      "output_tokens": 0
+    }
+  },
+  "want": {
+    "choices": [
+      {
+        "finish_reason": "length",
+        "index": 0,
+        "logprobs": null,
+        "message": {
+          "content": "",
+          "role": "assistant"
+        }
+      }
+    ],
+    "created": 1700000000,
+    "id": "msg_04",
+    "model": "backend-model",
+    "object": "chat.completion",
+    "usage": {
+      "completion_tokens": 0,
+      "prompt_tokens": 3,
+      "total_tokens": 3
+    }
+  },
+  "adjusted": null
+}

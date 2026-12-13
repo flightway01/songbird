@@ -1,0 +1,60 @@
+{
+  "client": "openai",
+  "model": "backend-model",
+  "options": {
+    "DefaultMaxTokens": 1000,
+    "KeepSampling": true,
+    "MaxTokensField": "",
+    "StreamUsage": false
+  },
+  "in": {
+    "model": "songbird",
+    "temperature": 0.7,
+    "top_p": 0.95,
+    "messages": [
+      {
+        "role": "user",
+        "content": "Hi"
+      }
+    ],
+    "tool_choice": "none",
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "f"
+        }
+      }
+    ]
+  },
+  "want": {
+    "max_tokens": 1000,
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "Hi",
+            "type": "text"
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "model": "backend-model",
+    "temperature": 0.7,
+    "tool_choice": {
+      "type": "none"
+    },
+    "tools": [
+      {
+        "input_schema": {
+          "properties": {},
+          "type": "object"
+        },
+        "name": "f"
+      }
+    ],
+    "top_p": 0.95
+  },
+  "adjusted": null
+}

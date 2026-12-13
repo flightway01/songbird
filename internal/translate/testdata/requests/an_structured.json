@@ -1,0 +1,101 @@
+{
+  "client": "anthropic",
+  "model": "backend-model",
+  "options": {
+    "DefaultMaxTokens": 0,
+    "KeepSampling": false,
+    "MaxTokensField": "",
+    "StreamUsage": false
+  },
+  "in": {
+    "model": "songbird",
+    "max_tokens": 100,
+    "output_config": {
+      "effort": "high",
+      "format": {
+        "type": "json_schema",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "tools": [
+      {
+        "type": "custom",
+        "name": "lookup",
+        "input_schema": {
+          "type": "object",
+          "properties": {}
+        }
+      }
+    ],
+    "tool_choice": {
+      "type": "tool",
+      "name": "lookup"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "content": "Who wrote it?"
+      }
+    ]
+  },
+  "want": {
+    "max_tokens": 100,
+    "messages": [
+      {
+        "content": "Who wrote it?",
+        "role": "user"
+      }
+    ],
+    "model": "backend-model",
+    "reasoning_effort": "high",
+    "response_format": {
+      "json_schema": {
+        "name": "output",
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "strict": true
+      },
+      "type": "json_schema"
+    },
+    "tool_choice": {
+      "function": {
+        "name": "lookup"
+      },
+      "type": "function"
+    },
+    "tools": [
+      {
+        "function": {
+          "name": "lookup",
+          "parameters": {
+            "properties": {},
+            "type": "object"
+          }
+        },
+        "type": "function"
+      }
+    ]
+  },
+  "adjusted": null
+}

@@ -1,0 +1,4 @@
+{
+ "anthropic_to_openai": {"end_turn":"stop","stop_sequence":"stop","max_tokens":"length","model_context_window_exceeded":"length","tool_use":"tool_calls","refusal":"content_filter","pause_turn":"stop"},
+ "openai_to_anthropic": {"stop":"end_turn","length":"max_tokens","tool_calls":"tool_use","function_call":"tool_use","content_filter":"refusal"}
+}

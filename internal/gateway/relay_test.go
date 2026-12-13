@@ -423,31 +423,17 @@ func TestRoutingTableThroughGateway(t *testing.T) {
 	}
 }
 
-func TestTranslationSeamAndCountTokens(t *testing.T) {
+func TestCountTokensPassthrough(t *testing.T) {
 	t.Parallel()
-	e := newRelay(t, nil, map[string]string{"{OA1}": closedURL(t)})
-	r := e.do("POST", "/v1/chat/completions", `{"model":"cross"}`, e.bearer()...)
-	if r.status != 501 || r.header.Get(HeaderBackend) != "an1" || !strings.Contains(string(r.body), "not implemented") {
-		t.Errorf("cross: %d %s", r.status, r.body)
-	}
-	// Fallback that lands on a cross-protocol target also reaches the seam.
-	r = e.do("POST", "/v1/chat/completions", `{"model":"tocross"}`, e.bearer()...)
-	if r.status != 501 || !strings.Contains(r.header.Get(HeaderReason), "fell back to an1/a1") {
-		t.Errorf("tocross: %d %q", r.status, r.header.Get(HeaderReason))
-	}
+	e := newRelay(t, nil, nil)
 	e.an1.set(jsonReply(200, `{"input_tokens":17}`))
-	r = e.do("POST", "/v1/messages/count_tokens", `{"model":"claude","messages":[]}`, "x-api-key", e.key)
+	r := e.do("POST", "/v1/messages/count_tokens", `{"model":"claude","messages":[]}`, "x-api-key", e.key)
 	req, _ := e.an1.got()
-	if r.status != 200 || string(r.body) != `{"input_tokens":17}` || req.URL.Path != "/v1/messages/count_tokens" {
+	if r.status != 200 || string(r.body) != `{"input_tokens":17}` || req.URL.Path != "/v1/messages/count_tokens" || r.header.Get(HeaderEstimate) != "" {
 		t.Errorf("count_tokens: %d %s %s", r.status, r.body, req.URL.Path)
 	}
-	r = e.do("POST", "/v1/messages/count_tokens", `{"model":"songbird"}`, "x-api-key", e.key)
-	if r.status != 501 {
-		t.Errorf("count_tokens on an openai route: %d", r.status)
-	}
-	recs := e.records(4)
-	if recs[0]["error_class"] != errTranslation || recs[2]["tokens_in"] != float64(17) {
-		t.Errorf("records: %v %v", recs[0], recs[2])
+	if rec := e.records(1)[0]; rec["tokens_in"] != float64(17) || rec["relay_mode"] != "passthrough" {
+		t.Errorf("record: %v", rec)
 	}
 }
 
@@ -507,10 +493,11 @@ func TestLoadConcurrentStreams(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		rc := http.NewResponseController(w)
 		for i := range 5 {
-			fmt.Fprintf(w, "data: {\"i\":%d}\n\n", i)
+			fmt.Fprintf(w, "data: {\"id\":\"c\",\"model\":\"m1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"%d\"}}]}\n\n", i)
 			rc.Flush()
 			time.Sleep(10 * time.Millisecond)
 		}
+		fmt.Fprint(w, "data: {\"id\":\"c\",\"model\":\"m1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 	})
 	keysList := []string{e.key}
 	for i := 1; i < 10; i++ {
@@ -522,15 +509,24 @@ func TestLoadConcurrentStreams(t *testing.T) {
 	var wg sync.WaitGroup
 	want := ""
 	for i := range 5 {
-		want += fmt.Sprintf("data: {\"i\":%d}\n\n", i)
+		want += fmt.Sprintf("data: {\"id\":\"c\",\"model\":\"m1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"%d\"}}]}\n\n", i)
 	}
+	want += "data: {\"id\":\"c\",\"model\":\"m1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+	// Half the requests come from an Anthropic-style client, so they are
+	// translated to the same OpenAI-style backend and back.
+	wantTranslated := `"text":"01234"`
+	var translated atomic.Int64
 	for i := range 300 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			key := keysList[i%10]
-			req, _ := http.NewRequest("POST", e.ts.URL+"/v1/chat/completions",
-				strings.NewReader(fmt.Sprintf(`{"model":"songbird","stream":true,"user":"u%d"}`, i%10)))
+			path, body := "/v1/chat/completions", fmt.Sprintf(`{"model":"songbird","stream":true,"user":"u%d"}`, i%10)
+			if i%2 == 1 {
+				path = "/v1/messages"
+				body = fmt.Sprintf(`{"model":"songbird","stream":true,"max_tokens":10,"metadata":{"user_id":"u%d"},"messages":[{"role":"user","content":"hi"}]}`, i%10)
+			}
+			req, _ := http.NewRequest("POST", e.ts.URL+path, strings.NewReader(body))
 			req.Header.Set("Authorization", "Bearer "+key)
 			res, err := client.Do(req)
 			if err != nil {
@@ -540,8 +536,12 @@ func TestLoadConcurrentStreams(t *testing.T) {
 			b, _ := io.ReadAll(res.Body)
 			res.Body.Close()
 			switch {
-			case res.StatusCode == 200 && string(b) == want:
+			case res.StatusCode == 200 && i%2 == 0 && string(b) == want:
 				ok.Add(1)
+			case res.StatusCode == 200 && i%2 == 1 && strings.Contains(joinTextDeltas(b), wantTranslated) &&
+				strings.HasSuffix(string(b), "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"):
+				ok.Add(1)
+				translated.Add(1)
 			case res.StatusCode == 429:
 				limited.Add(1)
 			default:
@@ -550,7 +550,7 @@ func TestLoadConcurrentStreams(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if bad.Load() != 0 || ok.Load() == 0 || ok.Load()+limited.Load() != 300 {
+	if bad.Load() != 0 || ok.Load() == 0 || translated.Load() == 0 || ok.Load()+limited.Load() != 300 {
 		t.Errorf("ok %d, limited %d, bad %d", ok.Load(), limited.Load(), bad.Load())
 	}
 	for u, m := range maxInflight {
@@ -574,5 +574,19 @@ func TestLoadConcurrentStreams(t *testing.T) {
 	if n := runtime.NumGoroutine(); n > baseline+5 {
 		t.Errorf("goroutines %d, baseline %d", n, baseline)
 	}
-	t.Logf("ok %d, limited %d", ok.Load(), limited.Load())
+	t.Logf("ok %d (translated %d), limited %d", ok.Load(), translated.Load(), limited.Load())
+}
+
+// joinTextDeltas concatenates the text of an Anthropic-style stream.
+func joinTextDeltas(b []byte) string {
+	var text strings.Builder
+	for _, line := range strings.Split(string(b), "\n") {
+		var ev struct {
+			Delta struct{ Text string }
+		}
+		if d, ok := strings.CutPrefix(line, "data: "); ok && json.Unmarshal([]byte(d), &ev) == nil {
+			text.WriteString(ev.Delta.Text)
+		}
+	}
+	return `"text":"` + text.String() + `"`
 }

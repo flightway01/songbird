@@ -1,0 +1,77 @@
+{
+  "client": "anthropic",
+  "model": "backend-model",
+  "options": {
+    "DefaultMaxTokens": 0,
+    "KeepSampling": false,
+    "MaxTokensField": "",
+    "StreamUsage": false
+  },
+  "in": {
+    "model": "songbird",
+    "max_tokens": 100,
+    "thinking": {
+      "type": "adaptive"
+    },
+    "output_config": {
+      "effort": "max"
+    },
+    "service_tier": "auto",
+    "cache_control": {
+      "type": "ephemeral"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "content": "Hi"
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "redacted_thinking",
+            "data": "x"
+          },
+          {
+            "type": "text",
+            "text": "Hello",
+            "citations": [
+              {
+                "type": "char_location"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": "Bye"
+      }
+    ]
+  },
+  "want": {
+    "max_tokens": 100,
+    "messages": [
+      {
+        "content": "Hi",
+        "role": "user"
+      },
+      {
+        "content": "Hello",
+        "role": "assistant"
+      },
+      {
+        "content": "Bye",
+        "role": "user"
+      }
+    ],
+    "model": "backend-model"
+  },
+  "adjusted": [
+    "cache_control",
+    "citations",
+    "output_config.effort",
+    "service_tier",
+    "thinking"
+  ]
+}

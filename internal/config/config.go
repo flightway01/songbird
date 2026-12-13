@@ -127,7 +127,38 @@ type Backend struct {
 	// AnthropicVersion is sent as anthropic-version to an anthropic backend
 	// when the client sent none. Only valid on anthropic backends.
 	AnthropicVersion string `yaml:"anthropic_version"`
+
+	// Translation settings, used only when a client speaks the other
+	// protocol. On anthropic backends:
+	//
+	// DefaultMaxTokens is the output limit sent when an OpenAI-style client
+	// set none (the Anthropic protocol requires one).
+	DefaultMaxTokens int64 `yaml:"default_max_tokens"`
+	// Sampling is "drop" (default) to drop and list temperature and top_p,
+	// which current API versions reject, or "keep" to send them.
+	Sampling string `yaml:"sampling"`
+	//
+	// On openai backends:
+	//
+	// MaxTokensField names the output-limit field: "max_tokens" (default)
+	// or "max_completion_tokens".
+	MaxTokensField string `yaml:"max_tokens_field"`
+	// StreamUsage asks for a final usage chunk on translated streams
+	// (stream_options.include_usage). Default true.
+	StreamUsage *bool `yaml:"stream_usage"`
 }
+
+// Translation defaults.
+const (
+	DefaultMaxTokens   = 16000
+	SamplingDrop       = "drop"
+	SamplingKeep       = "keep"
+	MaxTokensField     = "max_tokens"
+	MaxCompletionField = "max_completion_tokens"
+)
+
+// WantsStreamUsage reports whether translated streams ask for usage.
+func (b Backend) WantsStreamUsage() bool { return b.StreamUsage == nil || *b.StreamUsage }
 
 // HasCredential reports whether the backend names a credential source.
 func (b Backend) HasCredential() bool { return b.CredentialEnv != "" || b.CredentialFile != "" }

@@ -1,0 +1,82 @@
+{
+  "client": "openai",
+  "in": {
+    "id": "msg_02",
+    "type": "message",
+    "role": "assistant",
+    "model": "backend-model",
+    "content": [
+      {
+        "type": "thinking",
+        "thinking": "",
+        "signature": "s"
+      },
+      {
+        "type": "text",
+        "text": "Checking."
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_1",
+        "name": "get_weather",
+        "input": {
+          "city": "Paris"
+        }
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_2",
+        "name": "get_time",
+        "input": {}
+      }
+    ],
+    "stop_reason": "tool_use",
+    "usage": {
+      "input_tokens": 30,
+      "output_tokens": 40
+    }
+  },
+  "want": {
+    "choices": [
+      {
+        "finish_reason": "tool_calls",
+        "index": 0,
+        "logprobs": null,
+        "message": {
+          "content": "Checking.",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"city\":\"Paris\"}",
+                "name": "get_weather"
+              },
+              "id": "toolu_1",
+              "type": "function"
+            },
+            {
+              "function": {
+                "arguments": "{}",
+                "name": "get_time"
+              },
+              "id": "toolu_2",
+              "type": "function"
+            }
+          ]
+        }
+      }
+    ],
+    "created": 1700000000,
+    "id": "msg_02",
+    "model": "backend-model",
+    "object": "chat.completion",
+    "usage": {
+      "completion_tokens": 40,
+      "prompt_tokens": 30,
+      "total_tokens": 70
+    }
+  },
+  "adjusted": [
+    "thinking"
+  ]
+}

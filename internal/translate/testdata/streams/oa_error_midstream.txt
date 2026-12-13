@@ -1,0 +1,21 @@
+client: anthropic
+failed: true
+adjusted: 
+-- in --
+data: {"id":"chatcmpl-3","model":"backend-model","choices":[{"index":0,"delta":{"content":"Part"},"finish_reason":null}]}
+
+data: {"error":{"message":"model crashed","type":"server_error"}}
+
+-- want --
+event: message_start
+data: {"message":{"content":[],"id":"chatcmpl-3","model":"backend-model","role":"assistant","stop_reason":null,"stop_sequence":null,"type":"message","usage":{"input_tokens":0,"output_tokens":0}},"type":"message_start"}
+
+event: content_block_start
+data: {"content_block":{"text":"","type":"text"},"index":0,"type":"content_block_start"}
+
+event: content_block_delta
+data: {"delta":{"text":"Part","type":"text_delta"},"index":0,"type":"content_block_delta"}
+
+event: error
+data: {"error":{"message":"model crashed","type":"api_error"},"type":"error"}
+

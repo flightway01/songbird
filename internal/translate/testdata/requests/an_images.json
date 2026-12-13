@@ -1,0 +1,68 @@
+{
+  "client": "anthropic",
+  "model": "backend-model",
+  "options": {
+    "DefaultMaxTokens": 0,
+    "KeepSampling": false,
+    "MaxTokensField": "",
+    "StreamUsage": false
+  },
+  "in": {
+    "model": "songbird",
+    "max_tokens": 100,
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "image",
+            "source": {
+              "type": "base64",
+              "media_type": "image/png",
+              "data": "iVBORw0KGgo="
+            }
+          },
+          {
+            "type": "image",
+            "source": {
+              "type": "url",
+              "url": "https://example.com/cat.jpg"
+            }
+          },
+          {
+            "type": "text",
+            "text": "Compare these."
+          }
+        ]
+      }
+    ]
+  },
+  "want": {
+    "max_tokens": 100,
+    "messages": [
+      {
+        "content": [
+          {
+            "image_url": {
+              "url": "data:image/png;base64,iVBORw0KGgo="
+            },
+            "type": "image_url"
+          },
+          {
+            "image_url": {
+              "url": "https://example.com/cat.jpg"
+            },
+            "type": "image_url"
+          },
+          {
+            "text": "Compare these.",
+            "type": "text"
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "model": "backend-model"
+  },
+  "adjusted": null
+}

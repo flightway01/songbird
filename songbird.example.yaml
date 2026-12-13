@@ -75,6 +75,13 @@ backends:
     credential_file: ""
     # Must be true to send a credential over plain http to a non-loopback host.
     allow_insecure: false
+    # Used only when an Anthropic-style client is routed here and the
+    # request is translated. The output-limit field this server expects:
+    # max_tokens | max_completion_tokens.
+    max_tokens_field: max_tokens
+    # Ask for a final usage chunk on translated streams, so token counts
+    # reach the route record.
+    stream_usage: true
 
   # The frontier model, reached over HTTPS. Its credential is read from the
   # environment variable named here at start-up; the value is never logged.
@@ -86,6 +93,13 @@ backends:
     credential_env: "SONGBIRD_FRONTIER_KEY"
     # Sent as anthropic-version only when the client sends none.
     anthropic_version: "2026-10-21"
+    # Used only when an OpenAI-style client is routed here and the request
+    # is translated. The output limit sent when that client set none (this
+    # protocol requires one):
+    default_max_tokens: 16000
+    # temperature and top_p: drop (and list them in x-songbird-adjusted),
+    # because API version 2026-10-21 rejects them, or keep to send them.
+    sampling: drop
 
 routing:
   # May a key address "<backend>/<model>" directly, bypassing the rules?

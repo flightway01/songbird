@@ -1,0 +1,15 @@
+client: anthropic
+failed: true
+adjusted: 
+-- in --
+data: {"id":"chatcmpl-7","model":"backend-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_x","function":{"arguments":"{}"}}]},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+
+-- want --
+event: message_start
+data: {"message":{"content":[],"id":"chatcmpl-7","model":"backend-model","role":"assistant","stop_reason":null,"stop_sequence":null,"type":"message","usage":{"input_tokens":0,"output_tokens":0}},"type":"message_start"}
+
+event: error
+data: {"error":{"message":"the backend sent a tool call without a name","type":"api_error"},"type":"error"}
+

@@ -7,8 +7,10 @@ import (
 
 // Usage is what a backend reported about tokens. Nil means not reported.
 type Usage struct {
-	In  *int64
-	Out *int64
+	In         *int64
+	Out        *int64
+	CacheRead  *int64
+	CacheWrite *int64
 }
 
 // usageFields covers both protocols: OpenAI prompt/completion tokens,
@@ -18,6 +20,11 @@ type usageFields struct {
 	CompletionTokens *int64 `json:"completion_tokens"`
 	InputTokens      *int64 `json:"input_tokens"`
 	OutputTokens     *int64 `json:"output_tokens"`
+	CacheRead        *int64 `json:"cache_read_input_tokens"`
+	CacheCreation    *int64 `json:"cache_creation_input_tokens"`
+	PromptDetails    *struct {
+		CachedTokens *int64 `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
 }
 
 func (u *Usage) merge(f *usageFields) {
@@ -29,6 +36,16 @@ func (u *Usage) merge(f *usageFields) {
 	}
 	if v := first(f.CompletionTokens, f.OutputTokens); v != nil {
 		u.Out = v
+	}
+	var cached *int64
+	if f.PromptDetails != nil {
+		cached = f.PromptDetails.CachedTokens
+	}
+	if v := first(f.CacheRead, cached); v != nil {
+		u.CacheRead = v
+	}
+	if f.CacheCreation != nil {
+		u.CacheWrite = f.CacheCreation
 	}
 }
 

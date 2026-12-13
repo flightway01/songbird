@@ -1,0 +1,48 @@
+{
+  "client": "openai",
+  "in": {
+    "id": "msg_03",
+    "type": "message",
+    "role": "assistant",
+    "model": "backend-model",
+    "content": [
+      {
+        "type": "text",
+        "text": "I can't help with that."
+      }
+    ],
+    "stop_reason": "refusal",
+    "stop_details": {
+      "type": "refusal",
+      "category": "cyber"
+    },
+    "usage": {
+      "input_tokens": 3,
+      "output_tokens": 7
+    }
+  },
+  "want": {
+    "choices": [
+      {
+        "finish_reason": "content_filter",
+        "index": 0,
+        "logprobs": null,
+        "message": {
+          "content": "I can't help with that.",
+          "refusal": "I can't help with that.",
+          "role": "assistant"
+        }
+      }
+    ],
+    "created": 1700000000,
+    "id": "msg_03",
+    "model": "backend-model",
+    "object": "chat.completion",
+    "usage": {
+      "completion_tokens": 7,
+      "prompt_tokens": 3,
+      "total_tokens": 10
+    }
+  },
+  "adjusted": null
+}

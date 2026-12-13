@@ -12,9 +12,11 @@ import (
 	"time"
 
 	"github.com/flightway01/songbird/internal/backend"
+	"github.com/flightway01/songbird/internal/config"
 	"github.com/flightway01/songbird/internal/gateway/apierr"
 	"github.com/flightway01/songbird/internal/record"
 	"github.com/flightway01/songbird/internal/routing"
+	"github.com/flightway01/songbird/internal/translate"
 )
 
 // Route headers, set on every routed response before the first body byte.
@@ -23,6 +25,11 @@ const (
 	HeaderModel   = "x-songbird-model"
 	HeaderRule    = "x-songbird-rule"
 	HeaderReason  = "x-songbird-reason"
+	// HeaderAdjusted lists, comma-separated, the fields dropped to translate
+	// the request (and, for a response that is not streamed, the answer).
+	HeaderAdjusted = "x-songbird-adjusted"
+	// HeaderEstimate is "true" on a token count computed by the gateway.
+	HeaderEstimate = "x-songbird-estimate"
 )
 
 // Hint headers a client may send.
@@ -41,7 +48,8 @@ const (
 	errTooLarge       = "backend_response_too_large"
 	errStreamIdle     = "stream_idle_timeout"
 	errStreamBroken   = "backend_stream_error"
-	errTranslation    = "translation_not_implemented"
+	errRefused        = "translation_refused"
+	errUntranslatable = "backend_response_untranslatable"
 )
 
 // streamBufSize is how much is read from a backend stream at a time; every
@@ -170,19 +178,90 @@ func classify(err error) failure {
 	return failConnect
 }
 
+// prepared is what is sent to one target.
+type prepared struct {
+	ep      backend.Endpoint
+	payload []byte
+	tr      *translate.Request // nil on the passthrough path
+}
+
+// prepare builds the request for target t. A target of the client's own
+// protocol gets the client's bytes with only the model changed; any other
+// is translated, which may refuse.
+func (h *relay) prepare(t routing.Target, body *backend.Body) (prepared, error) {
+	if t.Backend.Kind == h.protocol.String() {
+		return prepared{ep: h.endpoint, payload: body.WithModel(t.Model)}, nil
+	}
+	o := translateOptions(t.Backend)
+	if h.protocol == apierr.OpenAI {
+		tr, err := translate.OpenAIToAnthropic(body.Raw(), t.Model, o)
+		if err != nil {
+			return prepared{}, err
+		}
+		return prepared{ep: backend.Messages, payload: tr.Body, tr: tr}, nil
+	}
+	tr, err := translate.AnthropicToOpenAI(body.Raw(), t.Model, o)
+	if err != nil {
+		return prepared{}, err
+	}
+	return prepared{ep: backend.ChatCompletions, payload: tr.Body, tr: tr}, nil
+}
+
+func translateOptions(b config.Backend) translate.Options {
+	o := translate.Options{
+		DefaultMaxTokens: b.DefaultMaxTokens,
+		KeepSampling:     b.Sampling == config.SamplingKeep,
+		MaxTokensField:   b.MaxTokensField,
+		StreamUsage:      b.WantsStreamUsage(),
+	}
+	if o.DefaultMaxTokens <= 0 {
+		o.DefaultMaxTokens = config.DefaultMaxTokens
+	}
+	return o
+}
+
 func (h *relay) attempt(w http.ResponseWriter, r *http.Request, dec routing.Decision, body *backend.Body) {
 	rec := record.From(r.Context())
 	targets := h.order(dec)
 	var failed, fellFrom []string
+	var refusal string
+	refused := 0
 	last := failConnect
 	for i, t := range targets {
-		if t.Backend.Kind != h.protocol.String() {
-			h.translate(w, r, dec, t, failed, fellFrom)
+		reasonFor := func() string {
+			reason := dec.Reason
+			if len(failed) > 0 {
+				reason = routing.FellBack(dec.Reason, failed, t)
+				rec.FellBackFrom = fellFrom
+			}
+			if rested := h.restedBefore(dec, t); len(rested) > 0 {
+				reason += "; " + strings.Join(rested, "; ")
+			}
+			return reason
+		}
+		if h.endpoint == backend.CountTokens && t.Backend.Kind != h.protocol.String() {
+			h.setRoute(w, rec, dec, t, reasonFor()+"; token count estimated locally, "+t.Backend.ID+" cannot count")
+			h.estimate(w, r, body)
 			return
+		}
+		p, err := h.prepare(t, body)
+		if err != nil {
+			ref, ok := translate.IsRefusal(err)
+			if !ok {
+				ref = &translate.Refusal{Field: "body", Reason: err.Error()}
+			}
+			msg := fmt.Sprintf("%s (the route leads to %s, an %s-style backend, and this cannot be translated faithfully)", ref.Error(), t.Name(), t.Backend.Kind)
+			if refusal == "" {
+				refusal = msg
+			}
+			refused++
+			failed = append(failed, fmt.Sprintf("%s cannot take this request (%s)", t.Name(), ref.Field))
+			fellFrom = append(fellFrom, t.Backend.ID)
+			continue
 		}
 		client, _ := h.s.backends.Client(t.Backend.ID)
 		ctx, cancel := context.WithCancel(r.Context())
-		resp, err := client.Do(ctx, h.endpoint, body.WithModel(t.Model), r.Header)
+		resp, err := client.Do(ctx, p.ep, p.payload, r.Header)
 		if err != nil {
 			cancel()
 			if r.Context().Err() != nil {
@@ -215,15 +294,12 @@ func (h *relay) attempt(w http.ResponseWriter, r *http.Request, dec routing.Deci
 			fellFrom = append(fellFrom, t.Backend.ID)
 			continue
 		}
-		reason := dec.Reason
-		if len(failed) > 0 {
-			reason = routing.FellBack(dec.Reason, failed, t)
-			rec.FellBackFrom = fellFrom
+		h.setRoute(w, rec, dec, t, reasonFor())
+		if p.tr != nil {
+			h.passTranslated(w, r, resp, t, cancel, p.tr)
+			return
 		}
-		if rested := h.restedBefore(dec, t); len(rested) > 0 {
-			reason += "; " + strings.Join(rested, "; ")
-		}
-		h.setRoute(w, rec, dec, t, reason)
+		rec.RelayMode = record.ModePassthrough
 		h.pass(w, r, resp, t, cancel)
 		return
 	}
@@ -235,8 +311,10 @@ func (h *relay) attempt(w http.ResponseWriter, r *http.Request, dec routing.Deci
 		rec.FellBackFrom = fellFrom[:len(fellFrom)-1]
 	}
 	h.setRoute(w, rec, dec, t, reason)
-	switch last {
-	case failTimeout:
+	switch {
+	case refused == len(targets):
+		h.fail(w, r, errRefused, apierr.InvalidRequest, refusal)
+	case last == failTimeout:
 		h.fail(w, r, errBackendTimeout, apierr.Timeout, reason)
 	default:
 		h.fail(w, r, errBackendDown, apierr.BadGateway, reason)
@@ -252,22 +330,6 @@ func (h *relay) setRoute(w http.ResponseWriter, rec *record.Record, dec routing.
 	hd.Set(HeaderReason, routing.HeaderSafe(reason))
 	rec.Backend, rec.BackendKind, rec.Where = t.Backend.ID, t.Backend.Kind, t.Backend.Where
 	rec.Model, rec.Reason = t.Model, reason
-}
-
-// translate is the seam for slice 1c: a target whose kind differs from the
-// client's protocol needs request, response and stream translation, which
-// does not exist yet.
-func (h *relay) translate(w http.ResponseWriter, r *http.Request, dec routing.Decision, t routing.Target, failed, fellFrom []string) {
-	rec := record.From(r.Context())
-	reason := dec.Reason
-	if len(failed) > 0 {
-		reason = routing.FellBack(dec.Reason, failed, t)
-		rec.FellBackFrom = fellFrom
-	}
-	h.setRoute(w, rec, dec, t, reason)
-	h.fail(w, r, errTranslation, apierr.NotImplemented,
-		fmt.Sprintf("the route leads to %s, an %s-style backend; translating from the %s style is not implemented yet",
-			t.Name(), t.Backend.Kind, h.protocol))
 }
 
 // pass relays a backend answer: buffered for an ordinary response, copied
@@ -296,7 +358,7 @@ func (h *relay) pass(w http.ResponseWriter, r *http.Request, resp *http.Response
 			return
 		}
 		u := backend.UsageFromBody(data)
-		rec.TokensIn, rec.TokensOut = u.In, u.Out
+		rec.TokensIn, rec.TokensOut, rec.CacheRead, rec.CacheWrite = u.In, u.Out, u.CacheRead, u.CacheWrite
 		w.WriteHeader(resp.StatusCode)
 		w.Write(data)
 		return
@@ -347,5 +409,5 @@ func (h *relay) pass(w http.ResponseWriter, r *http.Request, resp *http.Response
 			break
 		}
 	}
-	rec.TokensIn, rec.TokensOut = sniff.In, sniff.Out
+	rec.TokensIn, rec.TokensOut, rec.CacheRead, rec.CacheWrite = sniff.In, sniff.Out, sniff.CacheRead, sniff.CacheWrite
 }
