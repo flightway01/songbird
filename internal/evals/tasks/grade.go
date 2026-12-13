@@ -88,6 +88,9 @@ type Grade struct {
 	Detail   string
 	Output   string // test output, kept in the data directory only
 	Duration time.Duration
+	// Err is set when the engine itself failed (sandbox, copy, toolchain):
+	// the answer was not graded at all.
+	Err error
 }
 
 // GradeReply pulls the answer out of a model's raw reply and grades it.
@@ -120,7 +123,7 @@ func (e *Engine) GradeCode(ctx context.Context, t Task, code string) Grade {
 	g := Grade{Output: tr.Output, Duration: tr.Duration}
 	switch {
 	case tr.Err != nil:
-		g.Reason, g.Detail = "error", oneLine(tr.Err.Error())
+		g.Reason, g.Detail, g.Err = "error", oneLine(tr.Err.Error()), tr.Err
 	case tr.Passed:
 		g.Passed, g.Reason = true, "passed"
 	case tr.TimedOut:

@@ -98,10 +98,13 @@ func TestEndToEnd(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	cfg := filepath.Join(dir, "evals.yaml")
+	// Run from the config's directory and name it by a relative path, with
+	// a relative data_dir: both must resolve to absolute paths.
+	t.Chdir(dir)
+	cfg := "evals.yaml"
 	unsafe := runtime.GOOS != "darwin" || os.Getenv("SONGBIRD_IN_SANDBOX") != ""
 	writeFile(t, cfg, fmt.Sprintf(`
-data_dir: data
+data_dir: ./data
 repos:
   - {name: fixture, path: %q, lang: node}
 endpoints:

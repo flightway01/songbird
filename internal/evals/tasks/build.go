@@ -29,6 +29,11 @@ type BuildOptions struct {
 	Concurrency     int
 	// MaxMutants is how many mutants are tried per unit before giving up.
 	MaxMutants int
+	// Diagnose, when set, is a runner that allows loopback. A baseline that
+	// fails in the real sandbox is run again with it (the repo's own code
+	// only), so the skip can say the tests need network access rather than
+	// that they fail.
+	Diagnose sandbox.Runner
 	// Log gets progress lines. They never hold code.
 	Log func(format string, args ...any)
 }
@@ -130,19 +135,18 @@ func Build(ctx context.Context, l Layout, o BuildOptions) (Manifest, []Task, err
 	}
 	slices.Sort(order)
 	good := map[string]bool{}
+	why := map[string]string{}
 	for _, p := range order {
-		u := lang.Unit{Target: p}
-		r1 := eng.runTests(ctx, u, "", nil, true)
-		ok := r1.Passed && eng.RunTests(ctx, u, "", nil).Passed
-		good[p] = ok
+		ok, reason, err := baseline(ctx, eng, o.Diagnose, p)
+		if err != nil {
+			return m, nil, err
+		}
+		good[p], why[p] = ok, reason
 		status := "passes"
 		if !ok {
-			status = "FAILS on the clean tree in the sandbox; its units are skipped"
-			if r1.Err != nil {
-				status += " (" + oneLine(r1.Err.Error()) + ")"
-			}
+			status = "skipped: " + reason
 		}
-		logf("%s: baseline %s %s (%.1fs)", o.Repo.Name, p, status, r1.Duration.Seconds())
+		logf("%s: baseline %s %s", o.Repo.Name, p, status)
 	}
 	var ready []lang.Unit
 	for _, u := range units {
@@ -153,7 +157,7 @@ func Build(ctx context.Context, l Layout, o BuildOptions) (Manifest, []Task, err
 			}
 		}
 		if len(t) == 0 {
-			m.Skipped["unit: its tests fail on the clean tree in the sandbox"]++
+			m.Skipped["unit: "+why[strings.Fields(u.Target)[0]]]++
 			continue
 		}
 		u.Target = strings.Join(t, " ")
@@ -185,13 +189,29 @@ func Build(ctx context.Context, l Layout, o BuildOptions) (Manifest, []Task, err
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	done := 0
+	var firstErr error
+	uctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	for i, u := range ready {
-		wg.Add(1)
 		sem <- struct{}{}
+		if uctx.Err() != nil {
+			<-sem
+			break
+		}
+		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			ts, sk := verifyUnit(ctx, eng, ad, src, o, u)
+			ts, sk, err := verifyUnit(uctx, eng, ad, src, o, u)
+			if err != nil {
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				mu.Unlock()
+				cancel()
+				return
+			}
 			results[i] = outcome{ts, sk}
 			mu.Lock()
 			done++
@@ -200,6 +220,9 @@ func Build(ctx context.Context, l Layout, o BuildOptions) (Manifest, []Task, err
 		}()
 	}
 	wg.Wait()
+	if firstErr != nil {
+		return m, nil, firstErr
+	}
 	if err := ctx.Err(); err != nil {
 		return m, nil, err
 	}
@@ -239,19 +262,58 @@ func Build(ctx context.Context, l Layout, o BuildOptions) (Manifest, []Task, err
 	return m, out, nil
 }
 
+// Skip reasons for a test target whose baseline does not hold.
+const (
+	WhyNetwork = "its tests need network access the sandbox denies (allow_loopback would include them)"
+	WhyTimeout = "its tests time out in the sandbox"
+	WhyFlaky   = "its tests pass, then fail, on the clean tree"
+	WhyFail    = "its tests fail on the clean tree"
+)
+
+// baseline runs a test target twice on the clean tree. An error is the
+// engine's own fault (sandbox, copy, toolchain) and must stop the build.
+func baseline(ctx context.Context, eng *Engine, diagnose sandbox.Runner, target string) (bool, string, error) {
+	u := lang.Unit{Target: target}
+	r1 := eng.runTests(ctx, u, "", nil, true)
+	if r1.Err != nil {
+		return false, "", fmt.Errorf("baseline of %s could not run (a sandbox or setup problem, not a test failure): %w", target, r1.Err)
+	}
+	if r1.Passed {
+		r2 := eng.RunTests(ctx, u, "", nil)
+		if r2.Err != nil {
+			return false, "", fmt.Errorf("baseline of %s could not run (a sandbox or setup problem, not a test failure): %w", target, r2.Err)
+		}
+		if r2.Passed {
+			return true, "", nil
+		}
+		return false, WhyFlaky, nil
+	}
+	if diagnose != nil {
+		d := *eng
+		d.Runner = diagnose
+		if r := d.RunTests(ctx, u, "", nil); r.Err == nil && r.Passed {
+			return false, WhyNetwork, nil
+		}
+	}
+	if r1.TimedOut {
+		return false, WhyTimeout, nil
+	}
+	return false, WhyFail, nil
+}
+
 // verifyUnit makes a build task and a verify task for u, keeping each only
 // if the tests prove it: they fail with the body stubbed, and fail with the
 // mutant in place, and in neither case because the code did not compile.
-func verifyUnit(ctx context.Context, e *Engine, ad lang.Adapter, src Source, o BuildOptions, u lang.Unit) ([]Task, []string) {
+func verifyUnit(ctx context.Context, e *Engine, ad lang.Adapter, src Source, o BuildOptions, u lang.Unit) ([]Task, []string, error) {
 	var out []Task
 	var skips []string
 	raw, err := os.ReadFile(filepath.Join(e.Layout.Snapshot(e.Repo, e.Tree), filepath.FromSlash(u.File)))
 	if err != nil {
-		return nil, []string{"error: " + oneLine(err.Error())}
+		return nil, nil, err
 	}
 	orig, err := ad.Func(raw, u)
 	if err != nil {
-		return nil, []string{"error: " + oneLine(err.Error())}
+		return nil, nil, err
 	}
 	base := Task{Repo: e.Repo, Commit: src.Commit, Tree: src.Tree, Lang: ad.Name(), Seed: o.Seed, Unit: u, Original: orig}
 
@@ -265,7 +327,7 @@ func verifyUnit(ctx context.Context, e *Engine, ad lang.Adapter, src Source, o B
 		tr := e.RunTests(ctx, u, u.File, stub)
 		switch {
 		case tr.Err != nil:
-			skips = append(skips, "build: error running tests")
+			return nil, nil, setupErr(u, tr.Err)
 		case tr.Passed:
 			skips = append(skips, "build: tests still pass with the body stubbed")
 		case tr.LoadFailed:
@@ -283,7 +345,7 @@ func verifyUnit(ctx context.Context, e *Engine, ad lang.Adapter, src Source, o B
 	// Verify.
 	ms, err := ad.Mutants(raw, u)
 	if err != nil || len(ms) == 0 {
-		return out, append(skips, "verify: no place to mutate")
+		return out, append(skips, "verify: no place to mutate"), nil
 	}
 	rng := rngFor(o.Seed, "mutants:"+u.ID)
 	rng.Shuffle(len(ms), func(i, j int) { ms[i], ms[j] = ms[j], ms[i] })
@@ -294,11 +356,14 @@ func verifyUnit(ctx context.Context, e *Engine, ad lang.Adapter, src Source, o B
 	mark, _, _ := strings.Cut(orig, "\n")
 	for i, mu := range ms {
 		if i == tries {
-			return out, append(skips, "verify: no mutant made the tests fail")
+			return out, append(skips, "verify: no mutant made the tests fail"), nil
 		}
 		mutated := mu.Apply(raw)
 		tr := e.RunTests(ctx, u, u.File, mutated)
-		if tr.Err != nil || tr.Passed || tr.LoadFailed {
+		if tr.Err != nil {
+			return nil, nil, setupErr(u, tr.Err)
+		}
+		if tr.Passed || tr.LoadFailed {
 			continue
 		}
 		t := base
@@ -307,9 +372,13 @@ func verifyUnit(ctx context.Context, e *Engine, ad lang.Adapter, src Source, o B
 		t.Base = string(mutated)
 		t.Mutation = mu.Desc
 		t.Prompt = verifyPrompt(ad, u, string(mutated), mark)
-		return append(out, t), skips
+		return append(out, t), skips, nil
 	}
-	return out, append(skips, "verify: no mutant made the tests fail")
+	return out, append(skips, "verify: no mutant made the tests fail"), nil
+}
+
+func setupErr(u lang.Unit, err error) error {
+	return fmt.Errorf("tests for %s could not run (a sandbox or setup problem, not a test failure): %w", u.ID, err)
 }
 
 func short(s string) string {

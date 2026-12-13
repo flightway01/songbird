@@ -162,7 +162,18 @@ func (m MacOS) Run(ctx context.Context, s Spec) Result {
 	}
 	args = append(args, bin)
 	args = append(args, s.Args[1:]...)
-	return run(ctx, s, sandboxExec, args)
+	return rejected(run(ctx, s, sandboxExec, args))
+}
+
+// rejected turns sandbox-exec's own failure (a profile it refused, a
+// command it could not start) into an error, so it is never mistaken for
+// the command's tests failing.
+func rejected(r Result) Result {
+	if r.Err == nil && r.ExitCode != 0 && bytes.HasPrefix(r.Output, []byte("sandbox-exec:")) {
+		line, _, _ := bytes.Cut(r.Output, []byte("\n"))
+		r.Err = fmt.Errorf("sandbox refused to run the command: %s", line)
+	}
+	return r
 }
 
 // Unsafe runs commands with a clean environment, a timeout and a process

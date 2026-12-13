@@ -67,6 +67,8 @@ type common struct {
 	cfg      *config.Config
 	layout   tasks.Layout
 	runner   sandbox.Runner
+	runners  map[string]sandbox.Runner
+	diagnose sandbox.Runner
 	logMu    sync.Mutex
 	stderr   io.Writer
 	needsBox bool
@@ -119,6 +121,21 @@ func (c *common) parse(args []string) int {
 			return exitError
 		}
 		c.runner = r
+		// Each repo may allow loopback on its own.
+		c.runners = map[string]sandbox.Runner{}
+		for _, repo := range cfg.Repos {
+			if repo.AllowLoopback && !*c.unsafe {
+				if c.runners[repo.Name], err = sandbox.New(sandbox.Options{AllowLoopback: true}); err != nil {
+					fmt.Fprintf(c.stderr, "songbird %s: %v\n", c.fs.Name(), err)
+					return exitError
+				}
+			}
+		}
+		// Diagnosis of failing baselines: the repo's own tests, again, with
+		// loopback allowed, to tell "needs network" from "fails".
+		if !*c.unsafe && !cfg.Sandbox.AllowLoopback {
+			c.diagnose, _ = sandbox.New(sandbox.Options{AllowLoopback: true})
+		}
 	}
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		fmt.Fprintf(c.stderr, "songbird %s: %v\n", c.fs.Name(), err)
@@ -141,12 +158,20 @@ func (c *common) repos() []config.Repo {
 	return []config.Repo{r}
 }
 
+// runnerFor is the runner for one repo.
+func (c *common) runnerFor(r config.Repo) sandbox.Runner {
+	if x, ok := c.runners[r.Name]; ok {
+		return x
+	}
+	return c.runner
+}
+
 func (c *common) engine(r config.Repo, m tasks.Manifest) (*tasks.Engine, error) {
 	ad, err := tasks.Adapter(r.Lang)
 	if err != nil {
 		return nil, err
 	}
-	return &tasks.Engine{Layout: c.layout, Runner: c.runner, Adapter: ad, Repo: r.Name, Tree: m.Source.Tree,
+	return &tasks.Engine{Layout: c.layout, Runner: c.runnerFor(r), Adapter: ad, Repo: r.Name, Tree: m.Source.Tree,
 		TestTimeout: c.cfg.Sandbox.TestTimeout.D(), OutputCap: c.cfg.Sandbox.OutputCap}, nil
 }
 
@@ -155,10 +180,9 @@ func runBuild(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if code := c.parse(args); code >= 0 {
 		return code
 	}
-	status := exitOK
 	for _, r := range c.repos() {
 		m, ts, err := tasks.Build(ctx, c.layout, tasks.BuildOptions{
-			Repo: r, Seed: c.cfg.Seed, HeldBackPercent: c.cfg.HeldBackPercent, Runner: c.runner,
+			Repo: r, Seed: c.cfg.Seed, HeldBackPercent: c.cfg.HeldBackPercent, Runner: c.runnerFor(r), Diagnose: c.diagnose,
 			TestTimeout: c.cfg.Sandbox.TestTimeout.D(), OutputCap: c.cfg.Sandbox.OutputCap,
 			Concurrency: c.cfg.Sandbox.Concurrency, Log: c.logf,
 		})
@@ -167,13 +191,13 @@ func runBuild(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		}
 		if err != nil {
 			fmt.Fprintf(stderr, "songbird eval build: %s: %v\n", r.Name, err)
-			status = exitError
-			continue
+			_ = os.RemoveAll(c.layout.Work())
+			return exitError
 		}
 		writeManifest(stdout, m, ts)
 	}
 	_ = os.RemoveAll(c.layout.Work())
-	return status
+	return exitOK
 }
 
 func writeManifest(w io.Writer, m tasks.Manifest, ts []tasks.Task) {
@@ -390,10 +414,18 @@ func runSelfcheck(ctx context.Context, args []string, stdout, stderr io.Writer) 
 			good, bad := 0, 0
 			for _, t := range sel {
 				right, wrong := selfcheckReplies(t)
-				if eng.GradeReply(ctx, t, right).Passed {
+				g1, g2 := eng.GradeReply(ctx, t, right), eng.GradeReply(ctx, t, wrong)
+				for _, g := range []tasks.Grade{g1, g2} {
+					if g.Err != nil {
+						fmt.Fprintf(stderr, "songbird eval selfcheck: %s: %v\n", t.ID, g.Err)
+						_ = os.RemoveAll(c.layout.Work())
+						return exitError
+					}
+				}
+				if g1.Passed {
 					good++
 				}
-				if !eng.GradeReply(ctx, t, wrong).Passed {
+				if !g2.Passed {
 					bad++
 				}
 			}

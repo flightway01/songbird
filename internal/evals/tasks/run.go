@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -93,6 +94,11 @@ func RunModel(ctx context.Context, ts []Task, o RunOptions) ([]Result, error) {
 	graded := make(chan answered)
 	var mu sync.Mutex
 	done := 0
+	// An engine fault (sandbox, copy, toolchain) stops the run: it is not
+	// the model's failure and must not be scored as one.
+	var engineErr error
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
 	record := func(i int, r Result) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -149,6 +155,18 @@ func RunModel(ctx context.Context, ts []Task, o RunOptions) ([]Result, error) {
 					g := eng.GradeReply(ctx, t, a.reply.Text)
 					r.GradeMs = time.Since(start).Milliseconds()
 					r.Passed, r.Reason, r.Detail, r.Output = g.Passed, g.Reason, g.Detail, g.Output
+					if g.Err != nil {
+						mu.Lock()
+						if engineErr == nil {
+							engineErr = fmt.Errorf("task %s: %w", t.ID, g.Err)
+						}
+						mu.Unlock()
+						stop()
+						continue
+					}
+				}
+				if ctx.Err() != nil {
+					continue
 				}
 				record(a.i, r)
 			}
@@ -167,6 +185,9 @@ func RunModel(ctx context.Context, ts []Task, o RunOptions) ([]Result, error) {
 	callers.Wait()
 	close(graded)
 	graders.Wait()
+	if engineErr != nil {
+		return results[:0], engineErr
+	}
 	if err := ctx.Err(); err != nil {
 		return results[:0], err
 	}

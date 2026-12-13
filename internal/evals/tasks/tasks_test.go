@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/flightway01/songbird/internal/evals/config"
+	"github.com/flightway01/songbird/internal/evals/model"
 	"github.com/flightway01/songbird/internal/evals/sandbox"
 )
 
@@ -325,5 +327,121 @@ func TestKeepFunc(t *testing.T) {
 		if keep(p) != want {
 			t.Errorf("keep(%q) != %v", p, want)
 		}
+	}
+}
+
+// brokenRunner fails the way a sandbox or setup problem does: the command
+// never runs.
+type brokenRunner struct{}
+
+func (brokenRunner) Name() string { return "broken" }
+func (brokenRunner) Run(context.Context, sandbox.Spec) sandbox.Result {
+	return sandbox.Result{Err: errors.New("sandbox refused to run the command: profile rejected"), ExitCode: -1}
+}
+
+func TestSetupErrorsStopTheBuildAndTheRun(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node not found")
+	}
+	files := map[string]string{"src/stats.mjs": nodeSrc, "test/stats.test.mjs": nodeTest}
+	dir := gitRepo(t, files)
+	l := Layout{Dir: t.TempDir()}
+	opts := BuildOptions{Repo: config.Repo{Name: "fixture", Path: dir, Lang: "node"}, Seed: 1,
+		Runner: brokenRunner{}, TestTimeout: time.Minute}
+	_, ts, err := Build(context.Background(), l, opts)
+	if err == nil || !strings.Contains(err.Error(), "not a test failure") || !strings.Contains(err.Error(), "profile rejected") {
+		t.Fatalf("build with a broken sandbox: err=%v, %d tasks", err, len(ts))
+	}
+
+	// A relative data directory is refused, not reported as failing tests.
+	opts.Runner = runner(t)
+	if _, _, err := Build(context.Background(), Layout{Dir: "relative-data"}, opts); err == nil ||
+		!strings.Contains(err.Error(), "not an absolute path") {
+		t.Fatalf("relative data dir: %v", err)
+	}
+
+	// The same fault during a model run stops the run.
+	m, ts, err := Build(context.Background(), l, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ad, _ := Adapter("node")
+	eng := &Engine{Layout: l, Runner: brokenRunner{}, Adapter: ad, Repo: "fixture", Tree: m.Source.Tree, TestTimeout: time.Minute}
+	var code []Task
+	for _, task := range ts {
+		if task.Kind == "build" {
+			code = append(code, task)
+			break
+		}
+	}
+	_, err = RunModel(context.Background(), code, RunOptions{Model: "m", Client: fixedReply("```js\n" + code[0].Original + "\n```"),
+		Engines: map[string]*Engine{"fixture": eng}, Out: filepath.Join(l.Dir, "results", "m.jsonl")})
+	if err == nil || !strings.Contains(err.Error(), "profile rejected") {
+		t.Fatalf("run with a broken sandbox: %v", err)
+	}
+	if rs, _ := l.LoadResults("m"); len(rs) != 0 {
+		t.Fatalf("%d results were recorded for a run the engine could not grade", len(rs))
+	}
+}
+
+type fixedReply string
+
+func (f fixedReply) Chat(context.Context, model.Request) (model.Reply, error) {
+	return model.Reply{Text: string(f), Total: time.Millisecond}, nil
+}
+
+// Tests that need loopback are skipped with a reason that says so, apart
+// from tests that really fail; allow_loopback (a loopback runner) keeps them.
+func TestNetworkNeedingTestsAreNamed(t *testing.T) {
+	if runtime.GOOS != "darwin" || os.Getenv("SONGBIRD_IN_SANDBOX") != "" {
+		t.Skip("needs the macOS sandbox")
+	}
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node not found")
+	}
+	files := map[string]string{
+		"src/stats.mjs":       nodeSrc,
+		"test/stats.test.mjs": nodeTest,
+		"test/net.test.mjs": `import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { sum } from '../src/stats.mjs';
+test('serves', async () => {
+  const srv = createServer((q, s) => s.end(String(sum([1, 2]))));
+  await new Promise((ok, bad) => { srv.once('error', bad); srv.listen(0, '127.0.0.1', ok); });
+  const r = await fetch('http://127.0.0.1:' + srv.address().port + '/');
+  assert.equal(await r.text(), '3');
+  srv.close();
+});
+`,
+		"test/broken.test.mjs": `import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { magnitude } from '../src/stats.mjs';
+test('wrong on purpose', () => { assert.equal(magnitude(-1), 2); });
+`,
+	}
+	dir := gitRepo(t, files)
+	strict, _ := sandbox.New(sandbox.Options{})
+	loop, _ := sandbox.New(sandbox.Options{AllowLoopback: true})
+	ad, _ := Adapter("node")
+	l := Layout{Dir: t.TempDir()}
+	src, _ := Resolve(dir)
+	if err := Extract(dir, src, l.Snapshot("fixture", src.Tree)); err != nil {
+		t.Fatal(err)
+	}
+	eng := &Engine{Layout: l, Runner: strict, Adapter: ad, Repo: "fixture", Tree: src.Tree, TestTimeout: time.Minute}
+	for target, want := range map[string]string{
+		"test/stats.test.mjs":  "",
+		"test/net.test.mjs":    WhyNetwork,
+		"test/broken.test.mjs": WhyFail,
+	} {
+		ok, why, err := baseline(context.Background(), eng, loop, target)
+		if err != nil || ok != (want == "") || why != want {
+			t.Errorf("%s: ok=%v why=%q err=%v, want %q", target, ok, why, err, want)
+		}
+	}
+	eng.Runner = loop
+	if ok, why, _ := baseline(context.Background(), eng, nil, "test/net.test.mjs"); !ok {
+		t.Errorf("with loopback allowed: %s", why)
 	}
 }

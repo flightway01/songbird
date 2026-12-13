@@ -45,6 +45,10 @@ repos:
     exclude: ["vendor/", "internal/generated/"]
     max_units: 120               # units verified per repo (chosen by seed)
     max_research: 60
+    # Tests that start a local server need loopback, which the sandbox denies.
+    # Their units are skipped as "need network access" unless this is true.
+    # It also lets model-written code reach other services on this machine.
+    allow_loopback: false
 
 endpoints:
   # In production: the Songbird gateway, with an API key from the environment.
