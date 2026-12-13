@@ -45,6 +45,17 @@ func TooFew(run, need int) string {
 	return fmt.Sprintf("%d tasks, the bar needs %d", run, need)
 }
 
+// pctBelow writes x, which is below bar, as a percentage with enough
+// digits that it does not round up to the bar ("59.6%", not "60%").
+func pctBelow(x, bar float64) string {
+	for _, f := range []string{"%.0f%%", "%.1f%%", "%.2f%%"} {
+		if s := fmt.Sprintf(f, 100*x); s != fmt.Sprintf(f, 100*bar) {
+			return s
+		}
+	}
+	return fmt.Sprintf("%.3f%%", 100*x)
+}
+
 // Check says whether a cell clears every bar, and if not, why not.
 func Check(c Cell, cfg *config.Config) (ok bool, why []string) {
 	b := cfg.Bars
@@ -56,10 +67,10 @@ func Check(c Cell, cfg *config.Config) (ok bool, why []string) {
 		why = append(why, TooFew(c.Run, b.MinTasks))
 	}
 	if c.Rate < b.PassRate {
-		why = append(why, fmt.Sprintf("pass rate %.0f%% below %.0f%%", 100*c.Rate, 100*b.PassRate))
+		why = append(why, fmt.Sprintf("pass rate %s below %.0f%%", pctBelow(c.Rate, b.PassRate), 100*b.PassRate))
 	}
 	if c.Low < b.LowerBound {
-		why = append(why, fmt.Sprintf("interval low end %.0f%% below %.0f%%", 100*c.Low, 100*b.LowerBound))
+		why = append(why, fmt.Sprintf("interval low end %s below %.0f%%", pctBelow(c.Low, b.LowerBound), 100*b.LowerBound))
 	}
 	if c.Median > budget {
 		why = append(why, fmt.Sprintf("median %s over the %s budget", secs(c.Median), secs(budget)))

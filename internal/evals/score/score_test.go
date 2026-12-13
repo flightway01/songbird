@@ -214,3 +214,12 @@ func TestCutOffSaysSo(t *testing.T) {
 		t.Fatal("CutOff")
 	}
 }
+
+func TestPctBelowNeverReadsAsTheBar(t *testing.T) {
+	if got := pctBelow(0.5958, 0.6); got != "59.6%" {
+		t.Errorf("got %s", got)
+	}
+	if got := pctBelow(0.2, 0.8); got != "20%" {
+		t.Errorf("got %s", got)
+	}
+}
