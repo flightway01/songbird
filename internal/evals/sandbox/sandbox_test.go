@@ -170,11 +170,11 @@ func TestSafeReadPath(t *testing.T) {
 	home := "/home/someone"
 	for p, want := range map[string]bool{
 		"/home/someone":            false,
-		"/home":                     false,
-		"/":                         false,
-		"relative":                  false,
+		"/home":                    false,
+		"/":                        false,
+		"relative":                 false,
 		"/home/someone/go/pkg/mod": true,
-		"/opt/tools":                true,
+		"/opt/tools":               true,
 	} {
 		if got := safeReadPath(p, home); got != want {
 			t.Errorf("safeReadPath(%q) = %v, want %v", p, got, want)
