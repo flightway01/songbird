@@ -1,0 +1,13 @@
+Held-back comparison: routed (through the gateway as songbird) vs frontier only
+difference = routed minus frontier pass rate; interval: Newcombe hybrid score interval for paired proportions (1998, method 10), 95%
+repo         kind     tasks  routed pass           frontier pass         both/r/f/none    difference              median r/f       cost r / f (saving)   own
+songbird-prototype build       12    0% [0-24%]            0% [0-24%]          0/0/0/12         +0 pts [-24, +24]       36.6s / 36.6s    0 / 0 (0)               0%
+songbird-prototype verify      12    8% [1-35%]            8% [1-35%]          1/0/0/11         +0 pts [-25, +25]       45.8s / 45.8s    0 / 0 (0)               0%
+songbird-prototype research    13  100% [77-100%]        100% [77-100%]        13/0/0/0         +0 pts [-23, +23]       1.5s / 44.9s     0 / 0 (0)             100%
+overall                  37   38% [24-54%]          38% [24-54%]         14/0/0/23        +0 pts [-6, +6]         32.2s / 42.6s    0 / 0 (0)              35%
+tokens: routed 102706, frontier 111550; 24 of 37 tasks routed to the frontier target were run once and counted for both arms
+unpriced: 24 routed and 37 frontier answers went to a model with no price in the gateway config; they add 0
+cost = tokens x prices from the gateway config (backends[].prices, per million tokens); models on own machines cost 0 unless priced; tasks with no known price are counted as unpriced and add 0
+tasks: songbird-prototype at commit 6457c3928cf4
+routing table: routing-table.json generated 2026-12-13T22:25:08Z
+wrote compare-proto.json

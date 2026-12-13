@@ -1,0 +1,12 @@
+repo         kind      model        run passed   rate  95% interval    median      p90    tokens  failures
+songbird-go  build     small         37      6    16%     8% -  31%    9.0 s     14 s     81910  does-not-compile 18, does-not-fit 2, tests-failed 11
+songbird-go  verify    small         28      6    21%    10% -  40%     10 s     30 s     65558  does-not-fit 1, tests-failed 21
+songbird-go  research  small         22     20    91%    72% -  97%    1.3 s    2.5 s     13603  wrong-answer 2
+songbird-prototype build     small         23      1     4%     1% -  21%     13 s     30 s     55435  does-not-compile 1, does-not-fit 2, tests-failed 19
+songbird-prototype build     mid           20      3    15%     5% -  36%     58 s    114 s     63723  does-not-fit 2, no-code 10, tests-failed 5
+songbird-prototype verify    small         17      3    18%     6% -  41%     16 s     25 s     42955  tests-failed 14
+    too few to decide: 17 tasks, the bar needs 20
+songbird-prototype verify    mid           17      1     6%     1% -  27%     64 s    101 s     62915  no-code 16
+    too few to decide: 17 tasks, the bar needs 20
+songbird-prototype research  small         27     24    89%    72% -  96%    2.4 s    4.6 s     21467  wrong-answer 3
+songbird-prototype research  mid           20     20   100%    84% - 100%     28 s     39 s     27721  

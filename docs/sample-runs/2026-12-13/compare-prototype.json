@@ -1,0 +1,157 @@
+{
+  "generated": "2026-12-13T22:58:32.698286Z",
+  "commits": {
+    "songbird-prototype": "6457c3928cf4e4c2d7f8478cd8312f7bb6c1ccab"
+  },
+  "table": "routing-table.json",
+  "table_generated": "2026-12-13T22:25:08.715727Z",
+  "routed_via": "gateway as songbird",
+  "frontier_via": "gateway as frontier/qwen3.5:9b",
+  "difference_method": "Newcombe hybrid score interval for paired proportions (1998, method 10), 95%",
+  "cost_note": "cost = tokens x prices from the gateway config (backends[].prices, per million tokens); models on own machines cost 0 unless priced; tasks with no known price are counted as unpriced and add 0",
+  "groups": [
+    {
+      "repo": "songbird-prototype",
+      "kind": "build",
+      "tasks": 12,
+      "routed": {
+        "passed": 0,
+        "pass_rate": 0,
+        "interval_low": 0,
+        "interval_high": 0.24249400665524082,
+        "median_ms": 36595,
+        "tokens": 44721,
+        "cost": 0,
+        "unpriced_tasks": 12
+      },
+      "frontier": {
+        "passed": 0,
+        "pass_rate": 0,
+        "interval_low": 0,
+        "interval_high": 0.24249400665524082,
+        "median_ms": 36595,
+        "tokens": 44721,
+        "cost": 0,
+        "unpriced_tasks": 12
+      },
+      "both_passed": 0,
+      "routed_only": 0,
+      "frontier_only": 0,
+      "neither": 12,
+      "difference": 0,
+      "difference_low": -0.24249400665524082,
+      "difference_high": 0.24249400665524082,
+      "saving": 0,
+      "saving_pct": 0,
+      "own_share": 0,
+      "run_once": 12
+    },
+    {
+      "repo": "songbird-prototype",
+      "kind": "verify",
+      "tasks": 12,
+      "routed": {
+        "passed": 1,
+        "pass_rate": 0.08333333333333333,
+        "interval_low": 0.014865094404917095,
+        "interval_high": 0.35387991114111694,
+        "median_ms": 45821,
+        "tokens": 46231,
+        "cost": 0,
+        "unpriced_tasks": 12
+      },
+      "frontier": {
+        "passed": 1,
+        "pass_rate": 0.08333333333333333,
+        "interval_low": 0.014865094404917095,
+        "interval_high": 0.35387991114111694,
+        "median_ms": 45821,
+        "tokens": 46231,
+        "cost": 0,
+        "unpriced_tasks": 12
+      },
+      "both_passed": 1,
+      "routed_only": 0,
+      "frontier_only": 0,
+      "neither": 11,
+      "difference": 0,
+      "difference_low": -0.24706980578812376,
+      "difference_high": 0.24706980578812374,
+      "saving": 0,
+      "saving_pct": 0,
+      "own_share": 0,
+      "run_once": 12
+    },
+    {
+      "repo": "songbird-prototype",
+      "kind": "research",
+      "tasks": 13,
+      "routed": {
+        "passed": 13,
+        "pass_rate": 1,
+        "interval_low": 0.7719046276458017,
+        "interval_high": 1,
+        "median_ms": 1534,
+        "tokens": 11754,
+        "cost": 0
+      },
+      "frontier": {
+        "passed": 13,
+        "pass_rate": 1,
+        "interval_low": 0.7719046276458017,
+        "interval_high": 1,
+        "median_ms": 44862,
+        "tokens": 20598,
+        "cost": 0,
+        "unpriced_tasks": 13
+      },
+      "both_passed": 13,
+      "routed_only": 0,
+      "frontier_only": 0,
+      "neither": 0,
+      "difference": 0,
+      "difference_low": -0.2280953723541983,
+      "difference_high": 0.2280953723541983,
+      "saving": 0,
+      "saving_pct": 0,
+      "own_share": 1,
+      "run_once": 0
+    }
+  ],
+  "overall": {
+    "repo": "*",
+    "kind": "*",
+    "tasks": 37,
+    "routed": {
+      "passed": 14,
+      "pass_rate": 0.3783783783783784,
+      "interval_low": 0.24063999175798265,
+      "interval_high": 0.5389956956078235,
+      "median_ms": 32187,
+      "tokens": 102706,
+      "cost": 0,
+      "unpriced_tasks": 24
+    },
+    "frontier": {
+      "passed": 14,
+      "pass_rate": 0.3783783783783784,
+      "interval_low": 0.24063999175798265,
+      "interval_high": 0.5389956956078235,
+      "median_ms": 42574,
+      "tokens": 111550,
+      "cost": 0,
+      "unpriced_tasks": 37
+    },
+    "both_passed": 14,
+    "routed_only": 0,
+    "frontier_only": 0,
+    "neither": 23,
+    "difference": 0,
+    "difference_low": -0.05536739895298642,
+    "difference_high": 0.055367398952986445,
+    "saving": 0,
+    "saving_pct": 0,
+    "own_share": 0.35135135135135137,
+    "run_once": 24
+  }
+}

@@ -1,0 +1,115 @@
+{
+  "version": 2,
+  "generated": "2026-12-13T22:25:08.715727Z",
+  "source": "songbird eval table (tuning set)",
+  "cells": [
+    {
+      "repo": "songbird-go",
+      "task": "build",
+      "target": {
+        "backend": "frontier",
+        "model": "qwen3.5:9b"
+      },
+      "evidence": "no local model passed: best was small at 6 of 37 build tasks (pass rate 16% below 80%; interval low end 8% below 60%); using the frontier model"
+    },
+    {
+      "repo": "songbird-go",
+      "task": "verify",
+      "target": {
+        "backend": "frontier",
+        "model": "qwen3.5:9b"
+      },
+      "evidence": "no local model passed: best was small at 6 of 28 verify tasks (pass rate 21% below 80%; interval low end 10% below 60%); using the frontier model"
+    },
+    {
+      "repo": "songbird-go",
+      "task": "research",
+      "target": {
+        "backend": "local",
+        "model": "llama3.2:3b"
+      },
+      "evidence": "small passed 20 of 22 research tasks (median 1.3 s, 95% interval 72-97%); bar 80%"
+    },
+    {
+      "repo": "songbird-go",
+      "task": "*",
+      "target": {
+        "backend": "frontier",
+        "model": "qwen3.5:9b"
+      },
+      "evidence": "no local model met the bars in every kind (build, verify, research): best was small, held back by build tasks (build: pass rate 16% below 80%; build: interval low end 8% below 60%; verify: pass rate 21% below 80%; verify: interval low end 10% below 60%); using the frontier model"
+    },
+    {
+      "repo": "songbird-prototype",
+      "task": "build",
+      "target": {
+        "backend": "frontier",
+        "model": "qwen3.5:9b"
+      },
+      "evidence": "no local model passed: best was mid at 3 of 20 build tasks (pass rate 15% below 80%; interval low end 5% below 60%); using the frontier model"
+    },
+    {
+      "repo": "songbird-prototype",
+      "task": "verify",
+      "target": {
+        "backend": "frontier",
+        "model": "qwen3.5:9b"
+      },
+      "evidence": "no local model passed: best was small at 3 of 17 verify tasks (17 tasks, the bar needs 20; pass rate 18% below 80%; interval low end 6% below 60%); using the frontier model"
+    },
+    {
+      "repo": "songbird-prototype",
+      "task": "research",
+      "target": {
+        "backend": "local",
+        "model": "llama3.2:3b"
+      },
+      "evidence": "small passed 24 of 27 research tasks (median 2.4 s, 95% interval 72-96%); bar 80%"
+    },
+    {
+      "repo": "songbird-prototype",
+      "task": "*",
+      "target": {
+        "backend": "frontier",
+        "model": "qwen3.5:9b"
+      },
+      "evidence": "no local model met the bars in every kind (build, verify, research): best was mid, held back by build tasks (build: pass rate 15% below 80%; build: interval low end 5% below 60%; verify: 17 tasks, the bar needs 20; verify: pass rate 6% below 80%; verify: interval low end 1% below 60%); using the frontier model"
+    },
+    {
+      "repo": "*",
+      "task": "build",
+      "target": {
+        "backend": "frontier",
+        "model": "qwen3.5:9b"
+      },
+      "evidence": "no local model passed: best was mid at 3 of 20 build tasks, pooled across 2 repos (pass rate 15% below 80%; interval low end 5% below 60%); using the frontier model"
+    },
+    {
+      "repo": "*",
+      "task": "verify",
+      "target": {
+        "backend": "frontier",
+        "model": "qwen3.5:9b"
+      },
+      "evidence": "no local model passed: best was small at 9 of 45 verify tasks, pooled across 2 repos (pass rate 20% below 80%; interval low end 11% below 60%); using the frontier model"
+    },
+    {
+      "repo": "*",
+      "task": "research",
+      "target": {
+        "backend": "local",
+        "model": "llama3.2:3b"
+      },
+      "evidence": "small passed 44 of 49 research tasks (median 1.9 s, 95% interval 78-96%), pooled across 2 repos; bar 80%"
+    },
+    {
+      "repo": "*",
+      "task": "*",
+      "target": {
+        "backend": "frontier",
+        "model": "qwen3.5:9b"
+      },
+      "evidence": "no local model met the bars in every kind (build, verify, research), pooled across 2 repos: best was small, held back by build tasks (build: pass rate 12% below 80%; build: interval low end 6% below 60%; verify: pass rate 20% below 80%; verify: interval low end 11% below 60%); using the frontier model"
+    }
+  ]
+}
