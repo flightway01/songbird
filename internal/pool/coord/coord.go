@@ -80,6 +80,7 @@ type Coordinator struct {
 	waiting  map[string]map[*int]time.Time
 	longWait map[string]time.Time // last time a request for a model waited past scale_up_wait
 	lastBusy map[string]time.Time // start of each model's current quiet period
+	shortLog map[string]time.Time // last "below min_replicas" warning per model
 	closed   bool
 
 	retries atomic.Int64
@@ -119,7 +120,7 @@ func Start(ctx context.Context, o Options) (*Coordinator, error) {
 	c := &Coordinator{
 		cfg: o.Config, st: o.Store, ca: ca, log: o.Logger, now: o.Now,
 		machines: map[string]*machine{}, models: map[string]store.Model{}, conns: map[net.Conn]string{},
-		wake: make(chan struct{}), waiting: map[string]map[*int]time.Time{}, shapes: map[string]modelShape{}, longWait: map[string]time.Time{}, lastBusy: map[string]time.Time{},
+		wake: make(chan struct{}), waiting: map[string]map[*int]time.Time{}, shapes: map[string]modelShape{}, longWait: map[string]time.Time{}, lastBusy: map[string]time.Time{}, shortLog: map[string]time.Time{},
 	}
 	if c.log == nil {
 		c.log = slog.New(slog.DiscardHandler)

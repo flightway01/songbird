@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/flightway01/songbird/internal/config"
+	"github.com/flightway01/songbird/internal/pool/agent"
 )
 
 func (c *cluster) post(path, body string, hdr map[string]string) (int, string) {
@@ -89,5 +90,18 @@ func TestContextPerRequestAndTooLongPrompts(t *testing.T) {
 	}
 	if strings.Contains(c.logs.String(), "resting machine") {
 		t.Error("the coordinator rested a machine")
+	}
+}
+
+// A model no machine has memory for is not placed, and the coordinator
+// says so (rather than nothing happening).
+func TestUnplaceableModelIsReported(t *testing.T) {
+	c := newCluster(t, func(p *config.Pool) { p.Models = []config.PoolModel{{Name: "m1", MinReplicas: 1, MaxReplicas: 1}} })
+	c.join("small", agentOpts{approve: true, mutate: func(o *agent.Options) { o.MemoryBudget = 1000 }})
+	waitFor(t, 5*time.Second, "a warning", func() bool {
+		return strings.Contains(c.logs.String(), "no eligible machine has the memory")
+	})
+	if c.readyCount("m1") != 0 {
+		t.Error("placed on a machine without the memory")
 	}
 }

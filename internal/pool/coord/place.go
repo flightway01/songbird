@@ -2,6 +2,7 @@ package coord
 
 import (
 	"sort"
+	"time"
 
 	"github.com/flightway01/songbird/internal/config"
 
@@ -127,6 +128,7 @@ func (c *Coordinator) placeLocked() {
 		for len(replicas) < pol.MinReplicas {
 			m := candidate(false)
 			if m == nil {
+				c.shortLocked(name, md, ids, len(replicas), pol.MinReplicas)
 				break
 			}
 			m.desired[name] = true
@@ -180,4 +182,32 @@ func (c *Coordinator) waitingTooLongLocked(model string) bool {
 	}
 	at, ok := c.longWait[model]
 	return ok && now.Sub(at) < 5*limit
+}
+
+// shortLocked says, at most once a minute per model, why a model has fewer
+// replicas than its minimum: the operator otherwise sees nothing happen.
+func (c *Coordinator) shortLocked(name string, md store.Model, ids []string, have, want int) {
+	now := c.now()
+	if now.Sub(c.shortLog[name]) < time.Minute {
+		return
+	}
+	c.shortLog[name] = now
+	eligible, bestSpare, needOnBest := 0, int64(0), int64(0)
+	for _, id := range ids {
+		m := c.machines[id]
+		if !c.eligibleLocked(m) || m.desired[name] {
+			continue
+		}
+		eligible++
+		if s := c.spareLocked(m); eligible == 1 || s > bestSpare {
+			bestSpare, needOnBest = s, c.need(md, m)
+		}
+	}
+	if eligible == 0 {
+		c.log.Warn("pool: model below min_replicas: no other eligible machine", "model", name, "replicas", have, "min_replicas", want)
+		return
+	}
+	c.log.Warn("pool: model below min_replicas: no eligible machine has the memory", "model", name, "replicas", have,
+		"min_replicas", want, "needs_bytes", needOnBest, "most_spare_bytes", bestSpare,
+		"context_per_request", c.contextFor(md))
 }
