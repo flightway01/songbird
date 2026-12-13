@@ -75,6 +75,9 @@ type Record struct {
 	Model        string    `json:"model,omitempty"`
 	Reason       string    `json:"reason,omitempty"`
 	FellBackFrom []string  `json:"fell_back_from,omitempty"`
+	// Machine is the pool machine that answered, by the id the coordinator
+	// issued it (never a name the machine chose).
+	Machine string `json:"machine,omitempty"`
 	// RelayMode is how the answer was produced: passthrough, translated
 	// (the backend speaks the other protocol) or estimate (computed
 	// locally, no backend contacted).
