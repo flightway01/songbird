@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -365,7 +366,21 @@ func TestReapStopsEnginesLeftByADeadAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The agent "dies" here without stopping p. A new launcher reaps it.
-	if n := (ExecLauncher{Path: script, LogDir: l.LogDir}).Reap(); n != 1 {
+	// The engine check reads the command line the launcher started, not
+	// ps: ps is a setuid program, which a sandbox (eval build's) refuses.
+	started := p.(*execProc).cmd
+	commandOf := func(pid int) (string, error) {
+		if pid != started.Process.Pid {
+			return "", errors.New("no such engine")
+		}
+		return strings.Join(started.Args, " "), nil
+	}
+	if n := (ExecLauncher{Path: "/elsewhere/engine", LogDir: l.LogDir, commandOf: commandOf}).Reap(); n != 0 {
+		t.Fatalf("reaped a process that is not this launcher's program: %d", n)
+	}
+	// That reap removed the pid file; write it back as the dead agent left it.
+	os.WriteFile(l.pidFile("m1"), []byte(strconv.Itoa(started.Process.Pid)), 0o600)
+	if n := (ExecLauncher{Path: script, LogDir: l.LogDir, commandOf: commandOf}).Reap(); n != 1 {
 		t.Fatalf("reaped %d", n)
 	}
 	select {
@@ -374,8 +389,20 @@ func TestReapStopsEnginesLeftByADeadAgent(t *testing.T) {
 		p.Stop()
 		t.Fatal("engine left running")
 	}
+	l.commandOf = commandOf
 	if n := l.Reap(); n != 0 {
 		t.Errorf("second reap stopped %d", n)
+	}
+}
+
+// The real check asks ps, which a sandbox refuses; run it only outside one.
+func TestPSCommandNamesTheProgram(t *testing.T) {
+	if os.Getenv("SONGBIRD_IN_SANDBOX") != "" {
+		t.Skip("ps is a setuid program, refused in the sandbox")
+	}
+	out, err := psCommand(os.Getpid())
+	if err != nil || !strings.Contains(out, filepath.Base(os.Args[0])) {
+		t.Errorf("psCommand: %q %v", out, err)
 	}
 }
 
