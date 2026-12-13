@@ -38,6 +38,11 @@ type Decision struct {
 	Model string // the chosen eval model, or "" for the frontier
 }
 
+// TooFew says plainly that a cell ran fewer tasks than the bar needs.
+func TooFew(run, need int) string {
+	return fmt.Sprintf("%d tasks, the bar needs %d", run, need)
+}
+
 // Check says whether a cell clears every bar, and if not, why not.
 func Check(c Cell, cfg *config.Config) (ok bool, why []string) {
 	b := cfg.Bars
@@ -46,7 +51,7 @@ func Check(c Cell, cfg *config.Config) (ok bool, why []string) {
 		why = append(why, "passed none")
 	}
 	if c.Run < b.MinTasks {
-		why = append(why, fmt.Sprintf("ran %d tasks, needs %d", c.Run, b.MinTasks))
+		why = append(why, TooFew(c.Run, b.MinTasks))
 	}
 	if c.Rate < b.PassRate {
 		why = append(why, fmt.Sprintf("pass rate %.0f%% below %.0f%%", 100*c.Rate, 100*b.PassRate))

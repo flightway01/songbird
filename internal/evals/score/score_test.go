@@ -67,7 +67,7 @@ func TestLatestAndCells(t *testing.T) {
 	if len(cells) != 1 || cells[0].Passed != 2 || cells[0].Run != 2 || cells[0].PromptTokens != 20 {
 		t.Fatalf("cells: %+v", cells)
 	}
-	if out := Render(cells); !strings.Contains(out, "100%") {
+	if out := Render(cells, 20); !strings.Contains(out, "100%") || !strings.Contains(out, "too few to decide: 2 tasks, the bar needs 20") {
 		t.Fatalf("render:\n%s", out)
 	}
 }
@@ -129,7 +129,7 @@ func TestTable(t *testing.T) {
 	want := []struct{ target, evidence string }{
 		{"local/mid", "mid passed 17 of 20 build tasks (median 41 s, 95% interval 64-95%); bar 80%"},
 		{"frontier/big", "no local model passed: best was mid at 3 of 20 verify tasks (pass rate 15% below 80%; interval low end 5% below 60%); using the frontier model"},
-		{"frontier/big", "no local model passed: best was small at 10 of 10 research tasks (ran 10 tasks, needs 20); using the frontier model"},
+		{"frontier/big", "no local model passed: best was small at 10 of 10 research tasks (10 tasks, the bar needs 20); using the frontier model"},
 	}
 	for i, w := range want {
 		d := ds[i]

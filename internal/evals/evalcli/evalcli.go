@@ -305,7 +305,7 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	c.logf("done in %s", time.Since(start).Round(time.Second))
-	fmt.Fprint(stdout, score.Render(score.Cells(rs, []string{m.Name})))
+	fmt.Fprint(stdout, score.Render(score.Cells(rs, []string{m.Name}), c.cfg.Bars.MinTasks))
 	return exitOK
 }
 
@@ -345,7 +345,7 @@ func runScores(_ context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "no results yet (run: songbird eval run --model NAME)")
 		return exitOK
 	}
-	fmt.Fprint(stdout, score.Render(cells))
+	fmt.Fprint(stdout, score.Render(cells, c.cfg.Bars.MinTasks))
 	return exitOK
 }
 
