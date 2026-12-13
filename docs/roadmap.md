@@ -7,8 +7,8 @@ its code exists. Update the Status column as phases land.
 |---|---|---|---|
 | 0 | **Foundation:** one repository, tests, automatic checks, no secrets | A fresh copy builds and passes tests with one command | Done (12 Dec 2026) |
 | 1 | **Gateway:** endpoint, API keys, a logged reason per route | Existing coding tools work through it unchanged, under load | In progress |
-| 2 | **Compute pool:** agent, coordinator, enrolment, model delivery, health | Several machines answer as one endpoint; unplugging one loses no other request; a laptop in use is left alone | In progress: merged (13 Dec 2026); shown on one machine with several agent processes, not yet on separate machines |
-| 3 | **Evals from real code**, run on the pool when idle | A repeatable eval on three real repos where a strong model clearly beats a weak one | In progress: engine merged (13 Dec 2026), first real runs under way |
+| 2 | **Compute pool:** agent, coordinator, enrolment, model delivery, health | Several machines answer as one endpoint; unplugging one loses no other request; a laptop in use is left alone | In progress: merged (13 Dec 2026); the first two parts shown on one machine with several agent processes and with a real engine; not yet on separate machines, and the laptop behaviour is covered by tests only |
+| 3 | **Evals from real code**, run on the pool when idle | A repeatable eval on three real repos where a strong model clearly beats a weak one | In progress: engine merged (13 Dec 2026); run on two repos, both our own; a strong model has not been scored (no frontier key) |
 | 4 | **Routing and placement on evidence** | On held-back tasks, routed traffic matches frontier-only quality at a measured lower cost | Started: a table written from real scores drives the gateway; the held-back comparison has not been run |
 | 5 | **Company controls:** single sign-on, roles, budgets, audit log, rules for which machines may see which repos | A security reviewer's checklist passes | Not started |
 | 6 | **Made to sell:** admin console, signed installers, rollout through device-management tools, licence keys, offline install, docs | An outsider installs it from the docs alone | Not started |
@@ -25,7 +25,7 @@ gateway work they touch has landed.
 | 1a | Config, storage, API keys, the server shell, limits, health, the route record | Done |
 | 1b | Backends, same-protocol relay with streaming, routing policy, fallback, reasons | Done |
 | 1c | Translation between the two inbound protocols, both directions, with streaming and tool calls | Done |
-| 1d | Proof: official client libraries and a real coding tool through the gateway, a load test, a security review | In progress. Done: both client libraries pass in all four client-and-backend combinations; a real coding tool completes a tool loop through the gateway; an independent security review found seven problems and all are fixed and re-tested. Left: load numbers |
+| 1d | Proof: official client libraries and a real coding tool through the gateway, a load test, a security review | In progress. Done: both client libraries pass in all four client-and-backend combinations; a real coding tool completes a tool loop through the gateway; an independent security review found seven problems and all are fixed and re-tested; 1,000 concurrent streamed requests complete against a stand-in backend. Left: keeping route records through a disk stall; a call to a real frontier service (no key on the build machine yet) |
 
 ## What has been shown so far
 
@@ -53,15 +53,31 @@ All of this was run on one laptop on 13 Dec 2026. There is no frontier key on th
 - **Several machines as one endpoint.** With three agent processes and a stand-in engine, 30 concurrent
   requests spread across all three; killing one machine cut off only the requests in flight on it.
 
-What these runs do not show: separate machines, a real frontier model, a third-party repository, load, or
-the held-back comparison Phase 4 is judged by.
+- **The gateway under load.** Against a stand-in backend on the same laptop, 100, 500 and 1,000 streamed
+  requests at once all completed, half of them translated between the two API styles. The gateway added a
+  median of 1 to 2 ms to the first byte at 100 at once and 10 to 85 ms at 500 and 1,000 (two runs, which
+  disagree: client, gateway and backend share the machine), and used 40 to 180 MB of memory.
+- **A machine that is killed, revoked or sent too long a prompt.** With a real engine: killing the agent
+  hard took its engine with it within 1.5 seconds; a revoked machine stopped its engine and exited within
+  a second; a prompt too long for the model as served got a clear refusal in the client's own protocol
+  and the machine kept serving.
+
+What these runs do not show: separate machines, a real frontier model, a third-party repository, or the
+held-back comparison Phase 4 is judged by.
 
 Two things the runs taught:
 
 - **How a model is served changes its score.** Served by the pool with four request slots sharing a
   4,096-token context, the same model failed 13 of 49 research tasks that it could answer when served with
   the full context, because those prompts no longer fitted. Evidence has to be measured through the path
-  that will serve the traffic, and the pool needs a context setting per model.
+  that will serve the traffic. Context is now a setting of each pool model (8,192 tokens per request by
+  default); with it, the same tasks scored 20 of 22 and 24 of 27 through the pool, the same as when the
+  model is served directly.
+- **A cut-off answer is not a wrong answer.** A larger local model (9 billion parameters) scored 3 of 20
+  build, 1 of 17 verify and 20 of 20 research on the Node prototype, at a median of 28 to 64 seconds a
+  task. All 26 of its failures counted as "no code" had run out of output allowance before the model
+  finished reasoning. Those scores measure how it was served, not what it can do; the engine should name
+  cut-off answers separately, and that run should be repeated with a larger allowance.
 - **A sleeping laptop looks like a hung system.** One test appeared to stall for 75 minutes; the machine
   had gone to sleep. Long runs are now kept awake, and the engine is being taught to discard attempts that
   span a sleep.
