@@ -5,3 +5,11 @@ title = "songbird"
 
 [extend]
 useDefault = true
+
+# Songbird's own API keys: sb_<12-char id>_<52-char secret>, lowercase base32.
+# Tests generate keys at run time and never write one into a file.
+[[rules]]
+id = "songbird-api-key"
+description = "Songbird API key"
+regex = '''\bsb_[a-z2-7]{12}_[a-z2-7]{52}\b'''
+keywords = ["sb_"]

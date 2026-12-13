@@ -5,8 +5,8 @@ its code exists. Update the Status column as phases land.
 
 | # | Builds | Done when | Status |
 |---|---|---|---|
-| 0 | **Foundation:** one repository, tests, automatic checks, no secrets | A fresh copy builds and passes tests with one command | In progress |
-| 1 | **Gateway:** endpoint, API keys, a logged reason per route | Existing coding tools work through it unchanged, under load | Not started |
+| 0 | **Foundation:** one repository, tests, automatic checks, no secrets | A fresh copy builds and passes tests with one command | Done (12 Dec 2026) |
+| 1 | **Gateway:** endpoint, API keys, a logged reason per route | Existing coding tools work through it unchanged, under load | In progress |
 | 2 | **Compute pool:** agent, coordinator, enrolment, model delivery, health | Several machines answer as one endpoint; unplugging one loses no other request; a laptop in use is left alone | Not started |
 | 3 | **Evals from real code**, run on the pool when idle | A repeatable eval on three real repos where a strong model clearly beats a weak one | Not started |
 | 4 | **Routing and placement on evidence** | On held-back tasks, routed traffic matches frontier-only quality at a measured lower cost | Not started |

@@ -1,0 +1,221 @@
+package config
+
+import (
+	"fmt"
+	"net"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+var (
+	// A backend id is used in "<backend>/<model>" and in headers and logs,
+	// so it is kept short and plain.
+	backendIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+	envNameRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	ruleNameRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+)
+
+// normalize fills values a file may leave out.
+func (c *Config) normalize() {
+	for i := range c.Routing.Rules {
+		if c.Routing.Rules[i].Fallback == "" {
+			c.Routing.Rules[i].Fallback = FallbackNone
+		}
+	}
+}
+
+// Validate checks the whole config and returns every problem found.
+func (c *Config) Validate() Errors {
+	var errs Errors
+	add := func(path, format string, args ...any) {
+		errs = append(errs, FieldError{Path: path, Message: fmt.Sprintf(format, args...)})
+	}
+
+	// server
+	host, port, err := net.SplitHostPort(c.Server.Listen)
+	if err != nil {
+		add("server.listen", "must be host:port, got %q", c.Server.Listen)
+	} else {
+		if n, err := strconv.Atoi(port); err != nil || n < 0 || n > 65535 {
+			add("server.listen", "port %q is not a number from 0 to 65535", port)
+		}
+		if !c.Server.TLS.Enabled() && !c.Server.BehindTLSProxy && !IsLoopbackHost(host) {
+			add("server.listen", "%q is not a loopback address; set server.tls, or set server.behind_tls_proxy: true if a TLS-terminating proxy sits in front", c.Server.Listen)
+		}
+	}
+	if c.Server.TLS.Enabled() {
+		if c.Server.TLS.CertFile == "" {
+			add("server.tls.cert_file", "required when server.tls.key_file is set")
+		}
+		if c.Server.TLS.KeyFile == "" {
+			add("server.tls.key_file", "required when server.tls.cert_file is set")
+		}
+	}
+	if c.Server.ShutdownGrace < 0 {
+		add("server.shutdown_grace", "must not be negative")
+	}
+
+	if strings.TrimSpace(c.DataDir) == "" {
+		add("data_dir", "required")
+	}
+
+	// log
+	if !slices.Contains([]string{"debug", "info", "warn", "error"}, c.Log.Level) {
+		add("log.level", "must be debug, info, warn or error, got %q", c.Log.Level)
+	}
+	if !slices.Contains([]string{"json", "text"}, c.Log.Format) {
+		add("log.format", "must be json or text, got %q", c.Log.Format)
+	}
+	if strings.TrimSpace(c.Log.RouteRecord) == "" {
+		add("log.route_record", "required: \"stdout\" or a file path")
+	}
+
+	// limits
+	if c.Limits.MaxBodyBytes <= 0 {
+		add("limits.max_body_bytes", "must be positive")
+	}
+	if c.Limits.MaxConcurrentPerKey <= 0 {
+		add("limits.max_concurrent_per_key", "must be positive")
+	}
+	if c.Limits.RequestsPerMinutePerKey <= 0 {
+		add("limits.requests_per_minute_per_key", "must be positive")
+	}
+	if c.Limits.KeyCacheTTL < 0 {
+		add("limits.key_cache_ttl", "must not be negative (0 turns the cache off)")
+	}
+
+	// timeouts
+	for _, t := range []struct {
+		name string
+		d    Duration
+	}{
+		{"connect", c.Timeouts.Connect},
+		{"first_byte", c.Timeouts.FirstByte},
+		{"stream_idle", c.Timeouts.StreamIdle},
+		{"total", c.Timeouts.Total},
+	} {
+		if t.d <= 0 {
+			add("timeouts."+t.name, "must be positive")
+		}
+	}
+
+	// backends
+	if len(c.Backends) == 0 {
+		add("backends", "at least one backend is required")
+	}
+	seen := map[string]int{}
+	for i, b := range c.Backends {
+		p := fmt.Sprintf("backends[%d]", i)
+		switch {
+		case b.ID == "":
+			add(p+".id", "required")
+		case !backendIDRe.MatchString(b.ID):
+			add(p+".id", "%q must be 1 to 32 lowercase letters, digits or dashes, starting with a letter or digit", b.ID)
+		default:
+			if j, dup := seen[b.ID]; dup {
+				add(p+".id", "duplicate id %q (also backends[%d])", b.ID, j)
+			} else {
+				seen[b.ID] = i
+			}
+		}
+		if b.Kind != KindOpenAI && b.Kind != KindAnthropic {
+			add(p+".kind", "must be openai or anthropic, got %q", b.Kind)
+		}
+		if !slices.Contains([]string{WhereOwn, WhereRented, WhereFrontier}, b.Where) {
+			add(p+".where", "must be own, rented or frontier, got %q", b.Where)
+		}
+		u, urlErr := url.Parse(b.BaseURL)
+		switch {
+		case b.BaseURL == "":
+			add(p+".base_url", "required")
+		case urlErr != nil:
+			add(p+".base_url", "not a valid URL")
+		case u.Scheme != "http" && u.Scheme != "https":
+			add(p+".base_url", "scheme must be http or https, got %q", u.Scheme)
+		case u.Host == "":
+			add(p+".base_url", "must include a host")
+		case u.User != nil:
+			add(p+".base_url", "must not contain user information; name the credential with credential_env or credential_file")
+		case u.RawQuery != "" || u.Fragment != "":
+			add(p+".base_url", "must not contain a query or fragment")
+		}
+		if len(b.Models) == 0 {
+			add(p+".models", "at least one model is required")
+		}
+		mseen := map[string]bool{}
+		for j, m := range b.Models {
+			mp := fmt.Sprintf("%s.models[%d]", p, j)
+			switch {
+			case strings.TrimSpace(m) == "":
+				add(mp, "must not be empty")
+			case mseen[m]:
+				add(mp, "duplicate model %q", m)
+			}
+			mseen[m] = true
+		}
+		if b.CredentialEnv != "" && b.CredentialFile != "" {
+			add(p, "set credential_env or credential_file, not both")
+		}
+		if b.CredentialEnv != "" && !envNameRe.MatchString(b.CredentialEnv) {
+			add(p+".credential_env", "must be the name of an environment variable, not the credential itself")
+		}
+		if urlErr == nil && u.Scheme == "http" && b.HasCredential() && !b.AllowInsecure && !IsLoopbackHost(u.Hostname()) {
+			add(p+".base_url", "sends a credential over plain http to a non-loopback host; use https, or set allow_insecure: true")
+		}
+	}
+
+	// routing
+	rseen := map[string]int{}
+	for i, r := range c.Routing.Rules {
+		p := fmt.Sprintf("routing.rules[%d]", i)
+		switch {
+		case r.Name == "":
+			add(p+".name", "required")
+		case !ruleNameRe.MatchString(r.Name):
+			add(p+".name", "%q must be 1 to 64 letters, digits, dots, dashes or underscores", r.Name)
+		default:
+			if j, dup := rseen[r.Name]; dup {
+				add(p+".name", "duplicate rule name %q (also routing.rules[%d])", r.Name, j)
+			} else {
+				rseen[r.Name] = i
+			}
+		}
+		if r.Match.Task != "" && !slices.Contains(Tasks, r.Match.Task) {
+			add(p+".match.task", "must be empty, build, verify or research, got %q", r.Match.Task)
+		}
+		if len(r.Targets) == 0 {
+			add(p+".targets", "at least one target is required")
+		}
+		for j, t := range r.Targets {
+			tp := fmt.Sprintf("%s.targets[%d]", p, j)
+			b, ok := c.Backend(t.Backend)
+			switch {
+			case t.Backend == "":
+				add(tp+".backend", "required")
+			case !ok:
+				add(tp+".backend", "no backend with id %q", t.Backend)
+			case t.Model == "":
+				add(tp+".model", "required")
+			case !b.Serves(t.Model):
+				add(tp+".model", "backend %q does not list model %q", t.Backend, t.Model)
+			}
+		}
+		if r.Fallback != FallbackNone && r.Fallback != FallbackUnavailable {
+			add(p+".fallback", "must be none or unavailable, got %q", r.Fallback)
+		}
+	}
+	return errs
+}
+
+// IsLoopbackHost reports whether host (a name or IP, without port) is
+// loopback. An empty host means every interface and is not loopback.
+func IsLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}

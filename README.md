@@ -5,7 +5,7 @@ It gives the company's AI coding tools one endpoint, tests models on the company
 and routes each request to a model on the company's own pooled machines or to a frontier model,
 recording a reason for every route.
 
-**Status:** pre-release; foundation only, no gateway yet.
+**Status:** pre-release. The foundation is in place; the gateway is being built. See the [roadmap](docs/roadmap.md).
 
 ## Layout
 

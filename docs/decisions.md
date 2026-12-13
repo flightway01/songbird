@@ -90,4 +90,5 @@ reason.
 
 | Module | Used for | Why not the standard library |
 |---|---|---|
-| *(none yet)* | | |
+| `go.yaml.in/yaml/v3` | Reading the config file strictly (unknown keys, duplicate keys and wrong types are errors, with line numbers) | The standard library has no YAML. This is the maintained continuation of `gopkg.in/yaml.v3` under the YAML organisation. |
+| `modernc.org/sqlite` | The SQLite store (decision 8) | The standard library has no database driver. Pure Go, so the binary still builds with `CGO_ENABLED=0`. Brings its own runtime modules (`modernc.org/libc` and others) as indirect dependencies. |

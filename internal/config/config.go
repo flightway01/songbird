@@ -1,0 +1,199 @@
+// Package config loads and validates the gateway's single YAML file.
+//
+// Loading is strict: unknown keys, wrong types and duplicate keys are errors.
+// Validation reports every problem at once, each with its field path. The file
+// never holds a secret, only the name of an environment variable or file that
+// does.
+//
+// Relative paths in the file (data_dir, log.route_record, the TLS files,
+// credential_file, routing.table_file) are resolved against the directory of
+// the config file, so the gateway behaves the same whatever directory it is
+// started from.
+//
+// Environment overrides, applied after the file is read and before validation:
+//
+//	SONGBIRD_CONFIG    path of the config file, when --config is not given
+//	SONGBIRD_LISTEN    replaces server.listen
+//	SONGBIRD_DATA_DIR  replaces data_dir (relative to the working directory)
+package config
+
+import (
+	"time"
+)
+
+// Environment variable names for the documented overrides.
+const (
+	EnvConfig  = "SONGBIRD_CONFIG"
+	EnvListen  = "SONGBIRD_LISTEN"
+	EnvDataDir = "SONGBIRD_DATA_DIR"
+)
+
+// DefaultPath is used when neither --config nor SONGBIRD_CONFIG is given.
+const DefaultPath = "songbird.yaml"
+
+// Backend kinds.
+const (
+	KindOpenAI    = "openai"
+	KindAnthropic = "anthropic"
+)
+
+// Where a backend runs.
+const (
+	WhereOwn      = "own"
+	WhereRented   = "rented"
+	WhereFrontier = "frontier"
+)
+
+// Fallback policies for a rule.
+const (
+	FallbackNone        = "none"
+	FallbackUnavailable = "unavailable"
+)
+
+// Task hints a rule may match on.
+var Tasks = []string{"build", "verify", "research"}
+
+// Config is the whole file.
+type Config struct {
+	Server   Server    `yaml:"server"`
+	DataDir  string    `yaml:"data_dir"`
+	Log      Log       `yaml:"log"`
+	Limits   Limits    `yaml:"limits"`
+	Timeouts Timeouts  `yaml:"timeouts"`
+	Backends []Backend `yaml:"backends"`
+	Routing  Routing   `yaml:"routing"`
+}
+
+// Server is the listener.
+type Server struct {
+	Listen         string   `yaml:"listen"`
+	TLS            TLS      `yaml:"tls"`
+	BehindTLSProxy bool     `yaml:"behind_tls_proxy"`
+	ShutdownGrace  Duration `yaml:"shutdown_grace"`
+}
+
+// TLS names the certificate and key files. Both empty means plain HTTP.
+type TLS struct {
+	CertFile string `yaml:"cert_file"`
+	KeyFile  string `yaml:"key_file"`
+}
+
+// Enabled reports whether TLS is configured.
+func (t TLS) Enabled() bool { return t.CertFile != "" || t.KeyFile != "" }
+
+// Log configures the process log and the route record.
+type Log struct {
+	Level       string `yaml:"level"`
+	Format      string `yaml:"format"`
+	RouteRecord string `yaml:"route_record"`
+}
+
+// Limits are per-request and per-key limits.
+type Limits struct {
+	MaxBodyBytes            int64    `yaml:"max_body_bytes"`
+	MaxConcurrentPerKey     int      `yaml:"max_concurrent_per_key"`
+	RequestsPerMinutePerKey int      `yaml:"requests_per_minute_per_key"`
+	KeyCacheTTL             Duration `yaml:"key_cache_ttl"`
+}
+
+// Timeouts apply to backend calls and to the whole request.
+type Timeouts struct {
+	Connect    Duration `yaml:"connect"`
+	FirstByte  Duration `yaml:"first_byte"`
+	StreamIdle Duration `yaml:"stream_idle"`
+	Total      Duration `yaml:"total"`
+}
+
+// Backend is one upstream model service.
+type Backend struct {
+	ID             string   `yaml:"id"`
+	Kind           string   `yaml:"kind"`
+	BaseURL        string   `yaml:"base_url"`
+	Where          string   `yaml:"where"`
+	Models         []string `yaml:"models"`
+	CredentialEnv  string   `yaml:"credential_env"`
+	CredentialFile string   `yaml:"credential_file"`
+	AllowInsecure  bool     `yaml:"allow_insecure"`
+}
+
+// HasCredential reports whether the backend names a credential source.
+func (b Backend) HasCredential() bool { return b.CredentialEnv != "" || b.CredentialFile != "" }
+
+// Serves reports whether the backend lists model.
+func (b Backend) Serves(model string) bool {
+	for _, m := range b.Models {
+		if m == model {
+			return true
+		}
+	}
+	return false
+}
+
+// Routing is the Phase 1 policy.
+type Routing struct {
+	AllowDirect bool   `yaml:"allow_direct"`
+	Rules       []Rule `yaml:"rules"`
+	TableFile   string `yaml:"table_file"`
+}
+
+// Rule is one policy rule, tried in order.
+type Rule struct {
+	Name     string   `yaml:"name"`
+	Match    Match    `yaml:"match"`
+	Targets  []Target `yaml:"targets"`
+	Fallback string   `yaml:"fallback"`
+	Reason   string   `yaml:"reason"`
+}
+
+// Match holds a rule's conditions. An empty field matches anything.
+type Match struct {
+	Model string `yaml:"model"`
+	Team  string `yaml:"team"`
+	Repo  string `yaml:"repo"`
+	Task  string `yaml:"task"`
+}
+
+// Target is a backend and one of its models.
+type Target struct {
+	Backend string `yaml:"backend"`
+	Model   string `yaml:"model"`
+}
+
+// Backend returns the backend with id, if configured.
+func (c *Config) Backend(id string) (Backend, bool) {
+	for _, b := range c.Backends {
+		if b.ID == id {
+			return b, true
+		}
+	}
+	return Backend{}, false
+}
+
+// Default returns a config holding every default value. Backends and rules
+// are empty; a file must supply them.
+func Default() *Config {
+	return &Config{
+		Server: Server{
+			Listen:        "127.0.0.1:8080",
+			ShutdownGrace: Duration(30 * time.Second),
+		},
+		DataDir: "./data",
+		Log: Log{
+			Level:       "info",
+			Format:      "json",
+			RouteRecord: "stdout",
+		},
+		Limits: Limits{
+			MaxBodyBytes:            32 << 20,
+			MaxConcurrentPerKey:     16,
+			RequestsPerMinutePerKey: 600,
+			KeyCacheTTL:             Duration(5 * time.Second),
+		},
+		Timeouts: Timeouts{
+			Connect:    Duration(10 * time.Second),
+			FirstByte:  Duration(120 * time.Second),
+			StreamIdle: Duration(60 * time.Second),
+			Total:      Duration(30 * time.Minute),
+		},
+	}
+}

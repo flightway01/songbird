@@ -64,7 +64,7 @@ All server-side parts ship in one Go binary, `songbird`, with a subcommand per r
 ### Request path
 
 1. **Accept.** Enforce body size and header timeouts. Assign a request id.
-2. **Authenticate.** An API key in `Authorization: Bearer` or `x-api-key`. Everything except `/healthz` needs one.
+2. **Authenticate.** An API key in `Authorization: Bearer` or `x-api-key`. Everything except the two health endpoints needs one.
 3. **Read the request.** Which protocol, which model name was asked for, streaming or not, and two optional
    hints: `x-songbird-repo` and `x-songbird-task` (`build`, `verify` or `research`). A key can carry a default repo.
 4. **Decide.** The router returns a decision: an ordered list of targets (backend + model), the rule that
@@ -82,7 +82,7 @@ All server-side parts ship in one Go binary, `songbird`, with a subcommand per r
 | `POST /v1/messages/count_tokens` | Anthropic | Passed through when the route lands on an Anthropic-style backend; otherwise an estimate, flagged as one |
 | `GET /v1/models` | Both | The virtual model plus what the key may address directly |
 | `GET /healthz` | | Process is up. No key needed. |
-| `GET /readyz` | | Storage reachable and config loaded |
+| `GET /readyz` | | Storage reachable and config loaded. No key needed; says only ready or not. |
 
 Errors are shaped for the protocol the client spoke, so its own error handling works.
 

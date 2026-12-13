@@ -1,0 +1,105 @@
+# Songbird gateway configuration (example).
+#
+# Copy this file to songbird.yaml and edit it. Check it without starting
+# anything:   songbird config check --config songbird.yaml
+#
+# This file never holds a secret. A backend's credential is named by an
+# environment variable (credential_env) or a file path (credential_file).
+#
+# Relative paths are resolved against the directory of this file.
+# Durations are strings: "500ms", "10s", "30m".
+#
+# Environment overrides (applied after this file is read):
+#   SONGBIRD_CONFIG    path of this file, when --config is not given
+#   SONGBIRD_LISTEN    replaces server.listen
+#   SONGBIRD_DATA_DIR  replaces data_dir
+
+server:
+  # Address to listen on. Loopback by default. A non-loopback address needs
+  # either tls below, or behind_tls_proxy: true.
+  listen: "127.0.0.1:8080"
+  # Certificate and key in PEM. Both empty means plain HTTP. TLS 1.2 minimum.
+  tls:
+    cert_file: ""
+    key_file: ""
+  # Set true only when a TLS-terminating proxy sits in front of the gateway.
+  behind_tls_proxy: false
+  # On shutdown, how long in-flight requests may run before the server closes.
+  shutdown_grace: 30s
+
+# Where the key database lives. Created with mode 0700; the database is 0600.
+data_dir: "./data"
+
+log:
+  level: info        # debug | info | warn | error
+  format: json       # json | text
+  # The route record: one JSON line per request, never any content.
+  # "stdout", or a file path (opened append-only, mode 0600).
+  route_record: stdout
+
+limits:
+  max_body_bytes: 33554432          # 32 MB; larger requests get 413
+  max_concurrent_per_key: 16        # more at once get 429
+  requests_per_minute_per_key: 600  # more get 429 with retry-after
+  # Verified keys are cached this long, so a revoked key stops working within
+  # this window. "0s" turns the cache off.
+  key_cache_ttl: 5s
+
+timeouts:
+  connect: 10s       # connecting to a backend
+  first_byte: 120s   # waiting for a backend's first byte
+  stream_idle: 60s   # silence in the middle of a stream
+  total: 30m         # the whole request
+
+# Backends come only from this file; nothing in a request can name a URL.
+# base_url is the prefix the protocol paths are appended to
+# (".../chat/completions" for openai, ".../messages" for anthropic).
+backends:
+  # A model served on this machine through an OpenAI-style endpoint.
+  - id: local
+    kind: openai              # openai | anthropic
+    base_url: "http://127.0.0.1:11434/v1"
+    where: own                # own | rented | frontier
+    models: ["qwen3.5:9b"]
+    # No credential: credential_env and credential_file left empty.
+    credential_env: ""
+    credential_file: ""
+    # Must be true to send a credential over plain http to a non-loopback host.
+    allow_insecure: false
+
+  # The frontier model, reached over HTTPS. Its credential is read from the
+  # environment variable named here at start-up; the value is never logged.
+  - id: frontier
+    kind: anthropic
+    base_url: "https://api.anthropic.com/v1"
+    where: frontier
+    models: ["claude-sonnet-4-5"]
+    credential_env: "SONGBIRD_FRONTIER_KEY"
+
+routing:
+  # May a key address "<backend>/<model>" directly, bypassing the rules?
+  allow_direct: false
+  # Rules are tried in order; the first match wins. An empty match field
+  # matches anything. If nothing matches, the request is refused.
+  rules:
+    - name: research
+      match: {model: "songbird", team: "", repo: "", task: "research"}
+      targets:
+        - {backend: frontier, model: "claude-sonnet-4-5"}
+      fallback: none
+      reason: "research tasks go to the frontier model by policy"
+
+    - name: default
+      match: {model: "songbird", team: "", repo: "", task: ""}   # task: build | verify | research
+      targets:
+        - {backend: local, model: "qwen3.5:9b"}
+        - {backend: frontier, model: "claude-sonnet-4-5"}
+      # none: never move to the next target.
+      # unavailable: move on only if a target cannot be reached, gives no
+      # first byte in time, or answers 429 or 5xx, before anything is sent.
+      fallback: unavailable
+      reason: "local first by policy (no eval evidence yet)"
+
+  # Optional routing table file (repo and task kind to target, with
+  # evidence). Empty means rules only.
+  table_file: ""

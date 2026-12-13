@@ -9,12 +9,15 @@ import (
 	"github.com/flightway01/songbird/internal/version"
 )
 
-// commands is the single registration table. Later phases add serve, keys,
-// agent and config here. It is a function rather than a variable so that the
-// help command can refer back to the table without an initialisation cycle.
+// commands is the single registration table. Later phases add agent and
+// others here. It is a function rather than a variable so that the help
+// command can refer back to the table without an initialisation cycle.
 func commands() []Command {
 	return []Command{
+		{Name: "config", Summary: "Validate a config file: config check [--config FILE]", Run: runConfig},
 		{Name: "help", Summary: "Show usage, or details for one command", Run: runHelp},
+		{Name: "keys", Summary: "Manage API keys: keys create|list|revoke", Run: runKeys},
+		{Name: "serve", Summary: "Run the gateway: serve [--config FILE]", Run: runServe},
 		{Name: "version", Summary: "Print version and build information", Run: runVersion},
 	}
 }
