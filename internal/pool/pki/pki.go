@@ -151,7 +151,9 @@ func (c *CA) IssueClient(csrPEM []byte, machineID string, ttl time.Duration, now
 	if !ok || pub.Curve != elliptic.P256() {
 		return nil, nil, errors.New("signing request must carry an ECDSA P-256 key")
 	}
-	return c.issueClientKey(pub, machineID, now.Add(-time.Minute), now.Add(ttl))
+	// Backdated a little for clock skew, but not so much that the
+	// agent's half-life renewal comes early.
+	return c.issueClientKey(pub, machineID, now.Add(-min(time.Minute, ttl/8)), now.Add(ttl))
 }
 
 // IssueClientWindow signs a certificate for pub with an explicit validity

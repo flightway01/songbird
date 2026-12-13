@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -192,6 +193,7 @@ func refuse(w http.ResponseWriter, why string) {
 // list of paths.
 func (a *Agent) proxyHandler() http.Handler {
 	rp := &httputil.ReverseProxy{
+		Transport:     a.engineTransport,
 		FlushInterval: -1,
 		ErrorLog:      slog.NewLogLogger(a.log.Handler(), slog.LevelDebug),
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -250,8 +252,23 @@ func (a *Agent) proxyHandler() http.Handler {
 				a.kickHeartbeat()
 			}
 		}()
-		rp.ServeHTTP(w, r.WithContext(context.WithValue(ctx, portKey{}, port)))
+		// Read the whole request first. Otherwise the server may discard
+		// the unread rest of it when the answer's header goes out, while
+		// the proxy is still sending it to the engine, and the engine
+		// connection breaks.
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+		if err != nil || len(body) > maxBody {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
+		out := r.WithContext(context.WithValue(ctx, portKey{}, port))
+		out.Body = io.NopCloser(bytes.NewReader(body))
+		out.ContentLength = int64(len(body))
+		rp.ServeHTTP(w, out)
 	})
 }
 
 type portKey struct{}
+
+// maxBody bounds a request through a tunnel.
+const maxBody = 64 << 20

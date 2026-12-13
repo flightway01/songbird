@@ -320,12 +320,14 @@ routing:
 	}
 	cfg.DataDir = filepath.Join(c.dir, "data")
 	cfg.Pool = c.pool
+	cfg.Pool.CertTTL = config.Duration(time.Hour) // the coordinator already runs; only validation reads it here
 	cfg.Limits.MaxConcurrentPerKey = 200
 	cfg.Limits.RequestsPerMinutePerKey = 100000
 	cfg.Limits.BackendFailures = 1000 // keep the pool backend itself from resting during tests
 	if errs := cfg.Validate(); len(errs) > 0 {
 		c.t.Fatal(errs)
 	}
+	cfg.Pool = c.pool
 	c.recs = &syncBuffer{}
 	v := keys.NewVerifier(c.st, keys.VerifierOptions{CacheTTL: time.Second})
 	full, _, err := keys.Create(context.Background(), c.st, keys.CreateParams{Name: "test"}, time.Now())

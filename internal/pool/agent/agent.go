@@ -104,6 +104,8 @@ type Agent struct {
 	ca       *x509.CertPool
 	client   *http.Client
 	tr       *http.Transport
+	// engineTransport carries requests to the local engines only.
+	engineTransport *http.Transport
 
 	certMu sync.Mutex
 	cert   *tls.Certificate
@@ -170,6 +172,12 @@ func New(o Options) (*Agent, error) {
 		IdleConnTimeout:     30 * time.Second,
 	}
 	a.client = &http.Client{Transport: a.tr, Timeout: 30 * time.Second}
+	a.engineTransport = &http.Transport{
+		DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+		MaxIdleConnsPerHost: 64,
+		IdleConnTimeout:     60 * time.Second,
+		DisableCompression:  true,
+	}
 	a.cache = &Cache{Dir: filepath.Join(o.DataDir, "models"), Budget: o.CacheBudget, Seeds: o.Seeds, Log: a.log, Fetch: a.fetchModel}
 	return a, nil
 }
@@ -224,6 +232,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	a.wg.Wait() // engines too: every supervisor runs under a.wg
 	a.tr.CloseIdleConnections()
+	a.engineTransport.CloseIdleConnections()
 	return nil
 }
 

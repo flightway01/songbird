@@ -314,7 +314,7 @@ func (b *tunnelBody) Read(p []byte) (int, error) {
 		b.finish(b.keep)
 	case err != nil:
 		if b.ctx.Err() == nil {
-			b.c.rest(b.t.m, "stream broke off")
+			b.c.rest(b.t.m, "stream broke off: "+err.Error())
 		}
 		b.finish(false)
 	}

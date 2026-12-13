@@ -57,7 +57,7 @@ func TestThreeMachinesAnswerAsOne(t *testing.T) {
 	served := map[string]int{}
 	for _, r := range rs {
 		if r.err != nil || r.status != 200 || !r.complete {
-			t.Fatalf("request failed: %d %v %q", r.status, r.err, r.body)
+			t.Fatalf("request failed: %d %v %q record %+v", r.status, r.err, r.body, recs[r.reqID])
 		}
 		rec := recs[r.reqID]
 		if !ids[rec.Machine] || rec.Backend != "pool" || rec.BackendKind != "pool" {
