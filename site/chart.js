@@ -30,7 +30,7 @@
       el.setAttribute('cy', p.y);
       svg.appendChild(el);
       dots.push({ el: el, path: path, svg: svg, len: path.getTotalLength(), dur: dur, t0: 0, done: done,
-        to: path.classList.contains('own') ? 'own' : 'frontier',
+        to: path.classList.contains('open') ? 'open' : 'frontier',
         wx: svg.getAttribute('data-wx'), wy: svg.getAttribute('data-wy') });
     }
     function land(o) {

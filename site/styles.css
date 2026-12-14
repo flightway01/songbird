@@ -8,7 +8,7 @@
 :root{
   --paper:#FFFFFF;
   --ink:#0E2238;
-  --own:#C2107A;
+  --open:#C2107A;
   --frontier:#1B5FBF;
   --quiet:#5B6B7C;
   --faint:#C9D2DB;
@@ -45,28 +45,27 @@ h1{font-weight:700;font-size:clamp(2.5rem,6.2vw,5.5rem);line-height:1.02;letter-
 .chart-wide{font-size:21px}
 .chart-tall{font-size:16px;display:none!important}
 .route{stroke-width:1.6;stroke-dasharray:1;transition:stroke .3s,stroke-width .3s}
-.route.own{stroke:var(--own)}
+.route.open{stroke:var(--open)}
 .route.frontier{stroke:var(--frontier)}
 .labels text{fill:var(--ink)}
-.labels text.own{fill:var(--own)}
+.labels text.open{fill:var(--open)}
 .labels text.frontier{fill:var(--frontier)}
 .repo{font-family:var(--mono)}
 .router,.dest{font-family:var(--sans)}
 .router{font-weight:700}
 .mark{fill:var(--ink)}
-.mesh line{stroke:var(--faint);stroke-width:1}
 .node rect,circle.node{fill:var(--paper);stroke:var(--ink);stroke-width:1.5;transition:fill .7s}
-.node rect.hit{fill:var(--own);transition:none}
+.node rect.hit{fill:var(--open);transition:none}
 circle.node.hit{fill:var(--frontier);transition:none}
 .flow{fill:var(--ink);transition:fill .25s;pointer-events:none}
-.flow.own{fill:var(--own)}
+.flow.open{fill:var(--open)}
 .flow.frontier{fill:var(--frontier)}
 figcaption{font-size:.875rem;margin-top:28px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
 .pause{min-height:44px;padding:8px 14px;font:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--quiet);border-radius:2px;cursor:pointer}
 
 .picking .route{stroke:var(--faint)}
 .picking .route.on{stroke-width:3}
-.picking .route.on.own{stroke:var(--own)}
+.picking .route.on.open{stroke:var(--open)}
 .picking .route.on.frontier{stroke:var(--frontier)}
 
 @media (prefers-reduced-motion:no-preference){
@@ -83,7 +82,7 @@ figcaption{font-size:.875rem;margin-top:28px;display:flex;flex-wrap:wrap;align-i
 .tasks .from{grid-area:from}
 .tasks .text{grid-area:text}
 .tasks .dest{grid-area:dest;text-align:right}
-.tasks .dest.own{color:var(--own)}
+.tasks .dest.open{color:var(--open)}
 .tasks .dest.frontier{color:var(--frontier)}
 .tasks li::before,.rule::after{content:"";position:absolute;width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-top:9px solid var(--ink)}
 .tasks li::before{left:2px;top:1.05em;transform:rotate(-90deg)}
