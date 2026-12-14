@@ -6,3 +6,5 @@ Each model the company can use is scored on that test.
 Each incoming AI task is then routed to a model that passed.
 The company's own pooled machines come first; a frontier model is used when no local model passed.
 Songbird is pre-launch and has no customers yet. FlightWay is looking for pilot teams.
+The source code is public at https://github.com/flightway01/songbird and the site is https://songbird.cx.
+The software is pre-release and not ready to deploy; its roadmap lists what has and has not been shown.

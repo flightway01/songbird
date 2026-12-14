@@ -18,6 +18,14 @@ Read these with three limits in mind:
   and the 21 `cut-off` answers in the comparison ran out of output allowance or context before it finished
   reasoning. It was served with 4,096 tokens of context.
 - **Both repos are our own,** and no price was configured, so cost reads as 0.
+- **The research scores are one-shot and too kind.** These tasks handed the model the code in the
+  prompt, and on 22 of the prototype's 40 research questions the file names beside the options gave the
+  answer away. With tool-use tasks, added later the same day, the small model passed 10 of 21 research
+  tasks and none of the build or verify tasks, and the table sends every kind of work to the frontier
+  target. See "Tool-use tasks, and a correction" in the [roadmap](../../roadmap.md). The files here are
+  kept as they were produced.
 
-What the comparison does show: on tasks the table never saw, the research tasks it sent to the small local
-model passed 13 of 13, the same as the stand-in, in a median 1.5 seconds against 45.
+What the comparison does show: the measurement working end to end. On tasks the table never saw, the
+one-shot research tasks it sent to the small local model passed 13 of 13, the same as the stand-in, in a
+median 1.5 seconds against 45. Given the flaw above, that is not evidence the small model is good at
+research.

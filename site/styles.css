@@ -114,6 +114,7 @@ figcaption{font-size:.875rem;margin-top:28px;display:flex;flex-wrap:wrap;align-i
 .pilot p{max-width:56ch;margin-top:14px}
 .foot .rule{margin-top:0}
 .foot p{padding:20px 0 32px;font-size:.9375rem}
+.contact a,.foot a{display:inline-flex;align-items:center;min-height:44px;color:var(--ink)}
 
 @media (max-width:899.98px){
   .chart-wide{display:none!important}
