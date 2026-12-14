@@ -9,7 +9,7 @@ import (
 // poolRemoved explains what replaced the machine pool, for configs written
 // for an earlier version.
 const poolRemoved = "the machine pool was removed; use an ordinary backend instead: " +
-	"where: own for a model server on your own hardware, or where: rented for a model served remotely"
+	"where: own for a model server on your own hardware, or where: hosted for a model served remotely"
 
 // removedSettings finds settings an earlier version accepted that no longer
 // exist: a top-level pool section and backends of kind pool. Each is named

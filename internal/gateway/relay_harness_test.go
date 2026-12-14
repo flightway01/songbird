@@ -34,7 +34,7 @@ log: {level: debug}
 limits: {backend_failures: 2, backend_cooldown: 30s}
 backends:
   - {id: oa1, kind: openai, base_url: "{OA1}/v1", where: own, models: [m1], credential_env: OA_CRED}
-  - {id: oa2, kind: openai, base_url: "{OA2}/v1", where: rented, models: [m2]}
+  - {id: oa2, kind: openai, base_url: "{OA2}/v1", where: hosted, models: [m2]}
   - {id: an1, kind: anthropic, base_url: "{AN1}", where: frontier, models: [a1], credential_env: AN_CRED}
 routing:
   allow_direct: true

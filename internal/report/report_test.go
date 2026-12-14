@@ -20,10 +20,10 @@ var update = flag.Bool("update", false, "rewrite the golden files")
 const priced = `
 backends:
   - {id: local, kind: openai, base_url: "http://127.0.0.1:1/v1", where: own, models: [small]}
-  - id: rented
+  - id: hosted
     kind: openai
-    base_url: "https://rented.example/v1"
-    where: rented
+    base_url: "https://hosted.example/v1"
+    where: hosted
     models: [mid, other]
     prices: {mid: {input_per_mtok: 0.5, output_per_mtok: 1.5}}
   - id: frontier
@@ -75,7 +75,7 @@ func TestGolden(t *testing.T) {
 	if r.ReferenceName != "frontier/bigger" || r.PricedRequests != 4 {
 		t.Errorf("reference %q priced %d", r.ReferenceName, r.PricedRequests)
 	}
-	// local is own (0); rented mid 5000*0.5+1000*1.5; frontier big 20000*3+2000*15.
+	// local is own (0); hosted mid 5000*0.5+1000*1.5; frontier big 20000*3+2000*15.
 	wantSpend := (5000*0.5 + 1000*1.5 + 20000*3 + 2000*15) / 1e6
 	wantRef := (float64(10000+12000+20000+5000)*5 + float64(500+700+2000+1000)*25) / 1e6
 	if math.Abs(r.Spend-wantSpend) > 1e-9 || math.Abs(r.AtReference-wantRef) > 1e-9 || math.Abs(r.Saved-(wantRef-wantSpend)) > 1e-9 {
@@ -101,11 +101,11 @@ func TestFiltersAndReference(t *testing.T) {
 	if r.Requests != 1 {
 		t.Errorf("repo and window: %d", r.Requests)
 	}
-	r = build(t, string(data), Options{Config: cfg, Reference: "rented/mid"})
-	if r.ReferenceName != "rented/mid" || r.Saved >= 0 {
+	r = build(t, string(data), Options{Config: cfg, Reference: "hosted/mid"})
+	if r.ReferenceName != "hosted/mid" || r.Saved >= 0 {
 		t.Errorf("cheaper reference: %q saved %v", r.ReferenceName, r.Saved)
 	}
-	for _, ref := range []string{"rented/other", "nope/x"} {
+	for _, ref := range []string{"hosted/other", "nope/x"} {
 		if _, err := Build(nil, Options{Config: cfg, Reference: ref}); err == nil {
 			t.Errorf("reference %s accepted", ref)
 		}
@@ -170,7 +170,7 @@ type gen struct {
 func (g *gen) Read(p []byte) (int, error) {
 	for g.buf.Len() < len(p) && g.i < g.n {
 		i := g.i
-		fmt.Fprintf(&g.buf, `{"time":"2026-12-01T00:00:%02dZ","team":"t%d","repo":"r%d","task":"build","task_source":"header","rule":"default","backend":"rented","where":"rented","model":"mid","affinity":"kept","status":200,"first_byte_ms":%d,"total_ms":%d,"tokens_in":%d,"tokens_out":%d}`+"\n",
+		fmt.Fprintf(&g.buf, `{"time":"2026-12-01T00:00:%02dZ","team":"t%d","repo":"r%d","task":"build","task_source":"header","rule":"default","backend":"hosted","where":"hosted","model":"mid","affinity":"kept","status":200,"first_byte_ms":%d,"total_ms":%d,"tokens_in":%d,"tokens_out":%d}`+"\n",
 			i%60, i%5000, i%3000, 50+i%400, 500+i%4000, 1000+i%7, 100+i%3)
 		g.i++
 	}

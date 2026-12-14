@@ -9,7 +9,7 @@ Where requests went
   own                  4  57.1%       1     22,100           18,000             0       1,210
   (not routed)         1  14.3%       1          0                0             0           0
   frontier             1  14.3%       0     20,000                0         5,000       2,000
-  rented               1  14.3%       0      5,000                0             0       1,000
+  hosted               1  14.3%       0      5,000                0             0       1,000
 
 By team
        requests  share  errors  tokens in  of which cached  cache writes  tokens out
@@ -34,13 +34,13 @@ By backend and model
   local/small          3  42.9%       1     22,000           18,000             0       1,200
   frontier/big         1  14.3%       0     20,000                0         5,000       2,000
   gone/old             1  14.3%       0        100                0             0          10
-  rented/mid           1  14.3%       0      5,000                0             0       1,000
+  hosted/mid           1  14.3%       0      5,000                0             0       1,000
 
 Speed, per where (ms; percentiles are within ±2%)
             requests  first byte p50  first byte p95  total p50  total p95
   own              4             100             122        501       2405
   frontier         1             902             902       9125       9125
-  rented           1             301             301       3043       3043
+  hosted           1             301             301       3043       3043
 
 Errors by class
   auth_invalid         1
@@ -61,7 +61,7 @@ Conversations
 Cost (costs are in the currency of backends[].prices, per million tokens)
                 requests   spend  at reference
   frontier/big         1  0.0900        0.1500
-  rented/mid           1  0.0040        0.0500
+  hosted/mid           1  0.0040        0.0500
   local/small          2  0.0000        0.1400
   total                4  0.0940        0.3400
   Unpriced, in no total (requests: 1): gone/old (1)

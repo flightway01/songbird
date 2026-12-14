@@ -91,8 +91,9 @@ type Model struct {
 	// Target is the gateway backend and model the routing table names.
 	// Defaults to Call split at its first "/".
 	Target gwconfig.Target `yaml:"target"`
-	// Where: own, rented or frontier. Only own and rented are routed to on
-	// evidence; the frontier model is the fallback.
+	// Where: own, hosted or frontier, as in the gateway's config. Only own
+	// and hosted are routed to on evidence; the frontier model is the
+	// fallback.
 	Where string `yaml:"where"`
 	// Extra fields merged into each request body (for example a reasoning
 	// setting the server understands).
@@ -318,8 +319,11 @@ func (c *Config) Validate() error {
 		if m.MaxTokens < 0 || m.Timeout < 0 {
 			add("%s: max_tokens and timeout must not be negative", p)
 		}
-		if !slices.Contains([]string{"own", "rented", "frontier"}, m.Where) {
-			add("%s.where: must be own, rented or frontier, got %q", p, m.Where)
+		switch {
+		case m.Where == "rented":
+			add("%s.where: rented was renamed: use hosted", p)
+		case !slices.Contains([]string{"own", "hosted", "frontier"}, m.Where):
+			add("%s.where: must be own, hosted or frontier, got %q", p, m.Where)
 		}
 	}
 	if c.Frontier.Backend == "" || c.Frontier.Model == "" {

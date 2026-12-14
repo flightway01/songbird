@@ -62,7 +62,7 @@ func TestSummarise(t *testing.T) {
 	}
 	r := Report{Groups: groups, Overall: o, Method: Method, CostNote: CostNote}
 	out := Render(r)
-	for _, w := range []string{"overall", "2/0/1/1", "Newcombe", "own machines cost 0", "2 of 4 tasks routed to the frontier target were run once", "only 4 tasks"} {
+	for _, w := range []string{"overall", "2/0/1/1", "Newcombe", "own hardware cost 0", "2 of 4 tasks routed to the frontier target were run once", "only 4 tasks"} {
 		if !strings.Contains(out, w) {
 			t.Errorf("render lacks %q:\n%s", w, out)
 		}

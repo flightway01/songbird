@@ -57,7 +57,7 @@ endpoints:
     key_env: SONGBIRD_EVAL_KEY
 
 # In order of preference: cheapest first. The table picks the first own or
-# rented model that clears every bar, otherwise the frontier target below.
+# hosted model that clears every bar, otherwise the frontier target below.
 # call is the model name sent to the endpoint (<backend>/<model> through the
 # gateway); target defaults to call split at its first "/". Backend and model
 # names must match the gateway's config: the gateway applies a table cell
@@ -66,11 +66,11 @@ models:
   - name: small
     endpoint: gateway
     call: "local/small-coder"
-    where: own                   # own | rented | frontier
-  - name: rented
+    where: own                   # own | hosted | frontier
+  - name: hosted
     endpoint: gateway
-    call: "rented/mid-coder"
-    where: rented
+    call: "hosted/mid-coder"
+    where: hosted
     # extra: {reasoning_effort: "none"}   # merged into every request body
     # A model that reasons at length needs room: these override run.max_tokens
     # and run.timeout for this model. Answers that end on the output limit

@@ -78,7 +78,7 @@ func TestExampleFileParses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.Models) != 2 || c.Models[1].Target.Backend != "rented" {
+	if len(c.Models) != 2 || c.Models[1].Target.Backend != "hosted" {
 		t.Fatalf("%+v", c.Models)
 	}
 }
@@ -135,5 +135,21 @@ func TestPerModelLimits(t *testing.T) {
 	err = c.Validate()
 	if err == nil || !strings.Contains(err.Error(), "must not be negative") || !strings.Contains(err.Error(), "frontier.endpoint") {
 		t.Errorf("%v", err)
+	}
+}
+
+// where: rented was renamed to hosted; the old value is refused and the
+// message says what to use.
+func TestRentedWasRenamed(t *testing.T) {
+	c, err := Parse([]byte(strings.Replace(good, "where: own", "where: rented", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "models[0].where: rented was renamed: use hosted") {
+		t.Errorf("rented: %v", err)
+	}
+	c, _ = Parse([]byte(strings.Replace(good, "where: own", "where: hosted", 1)))
+	if err := c.Validate(); err != nil {
+		t.Errorf("hosted: %v", err)
 	}
 }

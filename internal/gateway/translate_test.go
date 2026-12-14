@@ -409,7 +409,7 @@ func TestTranslatedBadEvent(t *testing.T) {
 	}
 }
 
-// Image URLs are refused toward own and rented backends by default (a 400
+// Image URLs are refused toward own and hosted backends by default (a 400
 // naming the field, before the backend is contacted); inline data is fine;
 // a frontier backend takes URLs; the setting can open an own backend.
 func TestImageURLPolicy(t *testing.T) {

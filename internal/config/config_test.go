@@ -179,7 +179,7 @@ backends:
   - id: remote
     kind: openai
     base_url: "http://10.0.0.5:8000/v1"
-    where: rented
+    where: hosted
     models: ["a", "a", ""]
     credential_env: "sk-not-a-name"
     credential_file: "/etc/key"
@@ -269,7 +269,7 @@ backends:
   - id: b
     kind: openai
     base_url: "` + url + `"
-    where: rented
+    where: hosted
     models: [m]
 ` + extra
 	}
@@ -455,14 +455,14 @@ func TestImageURLsAndCacheCap(t *testing.T) {
 	cfg, err := Load(writeFile(t, `
 backends:
   - {id: own, kind: openai, base_url: "http://127.0.0.1/v1", where: own, models: [m]}
-  - {id: rent, kind: openai, base_url: "https://rented.example/v1", where: rented, models: [m]}
+  - {id: host, kind: openai, base_url: "https://hosted.example/v1", where: hosted, models: [m]}
   - {id: fr, kind: anthropic, base_url: "https://example.com", where: frontier, models: [a]}
   - {id: open, kind: openai, base_url: "http://127.0.0.1/v1", where: own, models: [m], image_urls: allow}
 `), noEnv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for id, want := range map[string]string{"own": ImageURLsRefuse, "rent": ImageURLsRefuse, "fr": ImageURLsAllow, "open": ImageURLsAllow} {
+	for id, want := range map[string]string{"own": ImageURLsRefuse, "host": ImageURLsRefuse, "fr": ImageURLsAllow, "open": ImageURLsAllow} {
 		if b, _ := cfg.Backend(id); b.ImageURLs != want {
 			t.Errorf("%s: image_urls %q, want %q", id, b.ImageURLs, want)
 		}
@@ -483,13 +483,13 @@ func TestReasoningEffortSetting(t *testing.T) {
 	cfg, err := Load(writeFile(t, `
 backends:
   - {id: own, kind: openai, base_url: "http://127.0.0.1/v1", where: own, models: [m]}
-  - {id: rent, kind: openai, base_url: "https://rented.example/v1", where: rented, models: [m]}
+  - {id: host, kind: openai, base_url: "https://hosted.example/v1", where: hosted, models: [m]}
   - {id: an, kind: anthropic, base_url: "https://example.com", where: frontier, models: [a]}
 `), noEnv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for id, want := range map[string]string{"own": EffortDrop, "rent": EffortSend, "an": ""} {
+	for id, want := range map[string]string{"own": EffortDrop, "host": EffortSend, "an": ""} {
 		if b, _ := cfg.Backend(id); b.ReasoningEffort != want {
 			t.Errorf("%s: %q, want %q", id, b.ReasoningEffort, want)
 		}

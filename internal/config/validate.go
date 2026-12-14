@@ -185,8 +185,11 @@ func (c *Config) Validate() Errors {
 		if b.Kind != KindOpenAI && b.Kind != KindAnthropic {
 			add(p+".kind", "must be openai or anthropic, got %q", b.Kind)
 		}
-		if !slices.Contains([]string{WhereOwn, WhereRented, WhereFrontier}, b.Where) {
-			add(p+".where", "must be own, rented or frontier, got %q", b.Where)
+		switch {
+		case b.Where == "rented":
+			add(p+".where", "rented was renamed: use hosted")
+		case !slices.Contains([]string{WhereOwn, WhereHosted, WhereFrontier}, b.Where):
+			add(p+".where", "must be own, hosted or frontier, got %q", b.Where)
 		}
 		u, urlErr := url.Parse(b.BaseURL)
 		switch {

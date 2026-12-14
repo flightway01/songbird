@@ -34,7 +34,7 @@ type Outcome struct {
 	Tokens   int   // prompt + completion, as the endpoint reported them
 	Cost     float64
 	Priced   bool // a price was known for where it went
-	Own      bool // served by one of the company's own machines
+	Own      bool // served on the company's own hardware (where: own)
 	Target   string
 	Reason   string
 	Recorded bool // false when this arm has no answer yet
@@ -81,7 +81,7 @@ type Group struct {
 
 	Saving    float64 `json:"saving"`     // frontier cost minus routed cost
 	SavingPct float64 `json:"saving_pct"` // of the frontier cost; 0 when that is 0
-	OwnShare  float64 `json:"own_share"`  // of tasks the routed arm served on own machines
+	OwnShare  float64 `json:"own_share"`  // of tasks the routed arm served on own hardware
 	Shared    int     `json:"run_once"`   // tasks whose routed arm was the frontier target
 }
 
@@ -219,7 +219,7 @@ type Report struct {
 
 // CostNote says how costs were reckoned.
 const CostNote = "cost = tokens x prices from the gateway config (backends[].prices, per million tokens); " +
-	"models on own machines cost 0 unless priced; tasks with no known price are counted as unpriced and add 0"
+	"models on own hardware cost 0 unless priced; tasks with no known price are counted as unpriced and add 0"
 
 // JSON encodes the report.
 func (r Report) JSON() []byte {

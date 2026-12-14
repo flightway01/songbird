@@ -40,8 +40,13 @@ const (
 
 // Where a backend runs.
 const (
-	WhereOwn      = "own"
-	WhereRented   = "rented"
+	// WhereOwn is an open-weight model on a model server the company runs on
+	// its own hardware. Optional.
+	WhereOwn = "own"
+	// WhereHosted is an open-weight model served for the company remotely,
+	// by a hosting provider or on compute it rents.
+	WhereHosted = "hosted"
+	// WhereFrontier is a frontier model reached over its provider's API.
 	WhereFrontier = "frontier"
 )
 
@@ -223,7 +228,7 @@ type Backend struct {
 	AnthropicVersion string `yaml:"anthropic_version"`
 	// ImageURLs says whether requests carrying image URLs (which the backend
 	// would fetch) may go to this backend: "allow" or "refuse". Inline image
-	// data is always allowed. Default refuse for where: own and rented, so
+	// data is always allowed. Default refuse for where: own and hosted, so
 	// a client cannot make a machine inside the network fetch an address;
 	// allow for frontier.
 	ImageURLs string `yaml:"image_urls"`
@@ -265,7 +270,7 @@ type Price struct {
 }
 
 // PriceOf returns the model's price and whether one is known: listed, or
-// an own backend's model (own machines default to 0).
+// an own backend's model (own hardware defaults to 0).
 func (b Backend) PriceOf(model string) (Price, bool) {
 	if p, ok := b.Prices[model]; ok {
 		return p, true

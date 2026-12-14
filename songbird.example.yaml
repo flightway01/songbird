@@ -91,20 +91,28 @@ timeouts:
 # A backend never receives the client's key; it gets only its own credential,
 # as "Authorization: Bearer" (openai) or "x-api-key" (anthropic).
 backends:
-  # A model served on this machine through an OpenAI-style endpoint.
-  - id: local
+  # where says where a backend's model runs:
+  #   own:      an open-weight model on a model server you run on your own
+  #             hardware. Optional.
+  #   hosted:   an open-weight model served for you remotely, by a hosting
+  #             provider or on compute you rent.
+  #   frontier: a frontier model reached over its provider's API.
+  #
+  # Open-weight models served for you by any provider through an
+  # OpenAI-style endpoint. The credential is read from the environment
+  # variable named here at start-up; the value is never logged.
+  - id: hosted
     kind: openai              # openai | anthropic
-    base_url: "http://127.0.0.1:11434/v1"
-    where: own                # own | rented | frontier
-    models: ["qwen3.5:9b"]
-    # No credential: credential_env and credential_file left empty.
-    credential_env: ""
-    credential_file: ""
-    # Must be true to send a credential over plain http to a non-loopback host.
-    allow_insecure: false
+    base_url: "https://models.example.com/v1"
+    where: hosted             # own | hosted | frontier
+    models: ["your-open-model"]
+    credential_env: "SONGBIRD_HOSTED_KEY"
+    # Optional prices per model, per million tokens (never negative).
+    # prices:   (example figures; use your provider's)
+    #   "your-open-model": {input_per_mtok: 0.3, output_per_mtok: 1.2}
     # Images given by URL make the backend fetch that address, so a client
-    # could point a machine inside the network anywhere. refuse (the default
-    # for where: own and rented) answers 400 naming the field; inline image
+    # could point a server inside the network anywhere. refuse (the default
+    # for where: own and hosted) answers 400 naming the field; inline image
     # data is always allowed. allow is the default for frontier.
     image_urls: refuse
     # Used only when an Anthropic-style client is routed here and the
@@ -118,7 +126,24 @@ backends:
     # (send) or dropped and listed (drop). Some local servers refuse
     # reasoning_effort for models that do not reason; default drop for
     # where: own, send otherwise.
-    reasoning_effort: drop
+    reasoning_effort: send
+
+  # Optional: a model server on your own hardware, reached through an
+  # OpenAI-style endpoint. Local hardware is optional; uncomment to use it.
+  # - id: local
+  #   kind: openai
+  #   base_url: "http://127.0.0.1:11434/v1"
+  #   where: own
+  #   models: ["qwen3.5:9b"]
+  #   # No credential: credential_env and credential_file left empty.
+  #   credential_env: ""
+  #   credential_file: ""
+  #   # Must be true to send a credential over plain http to a non-loopback host.
+  #   allow_insecure: false
+  #   image_urls: refuse
+  #   max_tokens_field: max_tokens
+  #   stream_usage: true
+  #   reasoning_effort: drop
 
   # The frontier model, reached over HTTPS. Its credential is read from the
   # environment variable named here at start-up; the value is never logged.
@@ -160,13 +185,14 @@ routing:
     - name: default
       match: {model: "songbird", team: "", repo: "", task: ""}   # task: build | verify | research
       targets:
-        - {backend: local, model: "qwen3.5:9b"}
+        - {backend: hosted, model: "your-open-model"}
+        # - {backend: local, model: "qwen3.5:9b"}   # a local target would go here
         - {backend: frontier, model: "claude-sonnet-4-5"}
       # none: never move to the next target.
       # unavailable: move on only if a target cannot be reached, gives no
       # first byte in time, or answers 429 or 5xx, before anything is sent.
       fallback: unavailable
-      reason: "local first by policy (no eval evidence yet)"
+      reason: "open-weight first by policy (no eval evidence yet)"
 
     # match.model may be a pattern: '*' matches any run of characters and the
     # pattern must match the whole name ("claude-*", "gpt-*", "*"). Only '*'
@@ -177,9 +203,9 @@ routing:
     # - name: coding-tool
     #   match: {model: "claude-*"}
     #   targets:
-    #     - {backend: local, model: "qwen3.5:9b"}
+    #     - {backend: hosted, model: "your-open-model"}
     #   fallback: none
-    #   reason: "coding tool sent its own model name; local by policy"
+    #   reason: "coding tool sent its own model name; open-weight by policy"
 
   # Optional routing table (JSON), loaded at start: rows of repo and task
   # kind to a target, with its evidence. `songbird eval table` writes version
