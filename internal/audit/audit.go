@@ -33,20 +33,20 @@ import (
 const (
 	KeyCreated       = "key.created"
 	KeyRevoked       = "key.revoked"
-	MachineInvited   = "machine.invited"
-	MachineApproved  = "machine.approved"
-	MachineJoined    = "machine.joined"
-	MachineRevoked   = "machine.revoked"
-	ModelAdded       = "model.added"
-	ModelRemoved     = "model.removed"
 	ServerStarted    = "server.started"
 	ServerStopped    = "server.stopped"
 	RoutingTableLoad = "routing_table.loaded"
 )
 
 // Actions lists the vocabulary, for validation and help.
-var Actions = []string{KeyCreated, KeyRevoked, MachineInvited, MachineApproved, MachineJoined, MachineRevoked,
-	ModelAdded, ModelRemoved, ServerStarted, ServerStopped, RoutingTableLoad}
+var Actions = []string{KeyCreated, KeyRevoked, ServerStarted, ServerStopped, RoutingTableLoad}
+
+// PastActions were written by versions before 14 December 2026, which
+// managed machines and model files. Nothing writes them now; a log that
+// holds them still verifies, and `songbird audit list --action` still
+// finds them.
+var PastActions = []string{"machine.invited", "machine.approved", "machine.joined", "machine.revoked",
+	"model.added", "model.removed"}
 
 // Actor kinds.
 const (
@@ -63,13 +63,13 @@ type Actor struct {
 
 // Target is what it was done to: ids, names and hashes only.
 type Target struct {
-	Kind string `json:"kind,omitempty"` // key, machine, invite, model, config, routing_table
+	Kind string `json:"kind,omitempty"` // key, config, routing_table (machine, invite, model in older logs)
 	ID   string `json:"id,omitempty"`
 	Name string `json:"name,omitempty"`
 	// SHA256 is the hash of a file (the config, the routing table, a model
 	// file), never its contents.
 	SHA256 string `json:"sha256,omitempty"`
-	// Detail is a short fixed-vocabulary note, such as a machine's status.
+	// Detail is a short fixed-vocabulary note.
 	Detail string `json:"detail,omitempty"`
 }
 

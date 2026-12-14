@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/flightway01/songbird/internal/audit"
 )
 
 // Key actions are audited, with ids and names only.
@@ -145,5 +147,27 @@ func TestReportCommand(t *testing.T) {
 	}
 	if code, out, _ := run("report", "--help"); code != ExitOK || !strings.Contains(out, "estimate") {
 		t.Error("help")
+	}
+}
+
+// A log written by an earlier version, with actions for machines and model
+// files that nothing writes now, still verifies and lists.
+func TestEarlierAuditLogVerifies(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	l, err := audit.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range append([]string{audit.ServerStarted}, audit.PastActions...) {
+		if _, err := l.Append(audit.System(), a, audit.Target{Kind: "machine", ID: "m1", Detail: "approved"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, out, _ := run("audit", "verify", "--file", path); code != ExitOK || !strings.Contains(out, "ok: 7 entries") {
+		t.Errorf("verify: %d %s", code, out)
+	}
+	if code, out, errOut := run("audit", "list", "--file", path, "--action", "machine.joined"); code != ExitOK || strings.Count(out, "\n") != 2 {
+		t.Errorf("list: %d %s %s", code, out, errOut)
 	}
 }

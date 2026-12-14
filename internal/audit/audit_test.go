@@ -25,7 +25,7 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		for i := range n {
-			if _, err := l.Append(System(), ModelAdded, Target{Kind: "model", Name: fmt.Sprintf("p%d-%d", os.Getpid(), i)}); err != nil {
+			if _, err := l.Append(System(), KeyCreated, Target{Kind: "key", Name: fmt.Sprintf("p%d-%d", os.Getpid(), i)}); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}

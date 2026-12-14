@@ -1,7 +1,7 @@
 // Package cli dispatches songbird subcommands.
 //
-// Every role (gateway, coordinator, machine agent, admin tools) ships in the
-// one songbird binary as a subcommand. A role adds itself by appending an
+// Every role (gateway, evals, admin tools) ships in the one songbird
+// binary as a subcommand. A role adds itself by appending an
 // entry to the commands table in commands.go; the dispatcher does not change.
 package cli
 

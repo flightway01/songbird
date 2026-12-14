@@ -390,12 +390,7 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
 			return fmt.Errorf("audit the routing table: %w", err)
 		}
 	}
-	poolRT, stopPool, err := startPool(ctx, cfg, st, logger, al)
-	if err != nil {
-		return err
-	}
-	defer stopPool()
-	backends, err := backend.NewSet(backend.Options{Config: cfg, UserAgent: "songbird/" + version.Get().Version, PoolTransport: poolRT})
+	backends, err := backend.NewSet(backend.Options{Config: cfg, UserAgent: "songbird/" + version.Get().Version})
 	if err != nil {
 		return err
 	}

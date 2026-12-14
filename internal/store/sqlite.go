@@ -75,7 +75,10 @@ func OpenSQLite(ctx context.Context, dataDir string) (*SQLite, error) {
 }
 
 // migrate applies embedded migrations in file-name order, each in its own
-// transaction, recording each in schema_migrations.
+// transaction, recording each in schema_migrations. Version 10 is taken:
+// data directories from before 14 December 2026 recorded it for tables of
+// machines and model files that nothing reads now; they are left in place.
+// A new migration must not reuse that number.
 func (s *SQLite) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version    INTEGER PRIMARY KEY,

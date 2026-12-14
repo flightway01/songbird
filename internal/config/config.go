@@ -67,7 +67,6 @@ type Config struct {
 	Timeouts Timeouts  `yaml:"timeouts"`
 	Backends []Backend `yaml:"backends"`
 	Routing  Routing   `yaml:"routing"`
-	Pool     Pool      `yaml:"pool"`
 	// Repos names the repos the gateway can recognise in a request when no
 	// header names one. See docs/routing.md.
 	Repos []Repo `yaml:"repos"`
@@ -294,6 +293,10 @@ const MaxKeyCacheTTL = Duration(time.Minute)
 // WantsStreamUsage reports whether translated streams ask for usage.
 func (b Backend) WantsStreamUsage() bool { return b.StreamUsage == nil || *b.StreamUsage }
 
+// Protocol returns the wire protocol of the backend: "openai" or
+// "anthropic".
+func (b Backend) Protocol() string { return b.Kind }
+
 // HasCredential reports whether the backend names a credential source.
 func (b Backend) HasCredential() bool { return b.CredentialEnv != "" || b.CredentialFile != "" }
 
@@ -379,7 +382,6 @@ func Default() *Config {
 			StreamIdle: Duration(60 * time.Second),
 			Total:      Duration(30 * time.Minute),
 		},
-		Pool: DefaultPool(),
 		Routing: Routing{Affinity: Affinity{
 			Enabled:          true,
 			TTL:              Duration(30 * time.Minute),

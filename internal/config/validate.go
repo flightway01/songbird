@@ -43,7 +43,7 @@ func (c *Config) normalize() {
 			if b.Sampling == "" {
 				b.Sampling = SamplingDrop
 			}
-		case KindOpenAI, KindPool:
+		case KindOpenAI:
 			if b.MaxTokensField == "" {
 				b.MaxTokensField = MaxTokensField
 			}
@@ -55,7 +55,6 @@ func (c *Config) normalize() {
 			}
 		}
 	}
-	c.Pool.normalize()
 	for i := range c.Repos {
 		if len(c.Repos[i].Paths) == 0 && c.Repos[i].Name != "" {
 			c.Repos[i].Paths = []string{c.Repos[i].Name}
@@ -183,21 +182,14 @@ func (c *Config) Validate() Errors {
 				seen[b.ID] = i
 			}
 		}
-		isPool := b.Kind == KindPool
-		switch {
-		case isPool && !c.Pool.Enabled:
-			add(p+".kind", "pool needs pool.enabled: true")
-		case isPool && (b.BaseURL != "" || b.HasCredential()):
-			add(p, "a pool backend takes no base_url or credential; the coordinator reaches the machines")
-		case b.Kind != KindOpenAI && b.Kind != KindAnthropic && !isPool:
-			add(p+".kind", "must be openai or anthropic (or pool), got %q", b.Kind)
+		if b.Kind != KindOpenAI && b.Kind != KindAnthropic {
+			add(p+".kind", "must be openai or anthropic, got %q", b.Kind)
 		}
 		if !slices.Contains([]string{WhereOwn, WhereRented, WhereFrontier}, b.Where) {
 			add(p+".where", "must be own, rented or frontier, got %q", b.Where)
 		}
 		u, urlErr := url.Parse(b.BaseURL)
 		switch {
-		case isPool:
 		case b.BaseURL == "":
 			add(p+".base_url", "required")
 		case urlErr != nil:
@@ -241,7 +233,7 @@ func (c *Config) Validate() Errors {
 			add(p+".anthropic_version", "%q is not a version string such as %q", b.AnthropicVersion, DefaultAnthropicVersion)
 		}
 		onlyFor := func(field, kind string, set bool) bool {
-			if set && b.Protocol() != kind && (b.Kind == KindOpenAI || b.Kind == KindAnthropic || b.Kind == KindPool) {
+			if set && b.Protocol() != kind && (b.Kind == KindOpenAI || b.Kind == KindAnthropic) {
 				add(p+"."+field, "only applies to %s backends", kind)
 				return false
 			}
@@ -273,8 +265,6 @@ func (c *Config) Validate() Errors {
 			add(p+".base_url", "sends a credential over plain http to a non-loopback host; use https, or set allow_insecure: true")
 		}
 	}
-
-	c.Pool.validate(add)
 
 	// routing
 	rseen := map[string]int{}

@@ -85,6 +85,9 @@ func Parse(data []byte) (*Config, error) {
 	if len(root.Content) == 0 {
 		return nil, Errors{{Message: "config file is empty"}}
 	}
+	if errs := removedSettings(&root); len(errs) > 0 {
+		return nil, errs
+	}
 	cfg := Default()
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)

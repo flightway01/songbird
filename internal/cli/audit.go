@@ -104,7 +104,7 @@ func runAudit(_ context.Context, args []string, stdout, stderr io.Writer) int {
 			return ExitUsage
 		}
 	}
-	if *action != "" && !slices.Contains(audit.Actions, *action) {
+	if *action != "" && !slices.Contains(audit.Actions, *action) && !slices.Contains(audit.PastActions, *action) {
 		fmt.Fprintf(stderr, "songbird audit list: --action must be one of %s\n", strings.Join(audit.Actions, ", "))
 		return ExitUsage
 	}
