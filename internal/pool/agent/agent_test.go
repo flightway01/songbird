@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -392,6 +393,31 @@ func TestReapStopsEnginesLeftByADeadAgent(t *testing.T) {
 	l.commandOf = commandOf
 	if n := l.Reap(); n != 0 {
 		t.Errorf("second reap stopped %d", n)
+	}
+}
+
+// An engine that exits while a child of its own still holds its output must
+// still count as stopped. Without a bound on the wait, Done would not fire
+// until that child exited too.
+func TestDoneFiresWhenAChildOutlivesTheEngine(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fake-engine")
+	// The child ignores TERM and inherits the engine's output.
+	os.WriteFile(script, []byte("#!/bin/sh\n(trap '' TERM; exec sleep 30) &\ntrap 'exit 0' TERM\nwait\n"), 0o700)
+	model := filepath.Join(dir, "m.gguf")
+	os.WriteFile(model, []byte("x"), 0o600)
+	p, err := ExecLauncher{Path: script, LogDir: filepath.Join(dir, "logs")}.Launch(EngineSpec{Model: "m1", Path: model, Port: 18398, Slots: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := p.(*execProc)
+	defer ep.signal(syscall.SIGKILL)   // the child that ignored TERM
+	time.Sleep(300 * time.Millisecond) // let the script set its traps and start the child
+	ep.signal(syscall.SIGTERM)
+	select {
+	case <-p.Done():
+	case <-time.After(8 * time.Second):
+		t.Fatal("Done did not fire while a child held the engine's output")
 	}
 }
 

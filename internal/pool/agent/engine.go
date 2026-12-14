@@ -115,6 +115,10 @@ func (l ExecLauncher) Launch(spec EngineSpec) (Process, error) {
 	}
 	cmd.Stdout, cmd.Stderr = lf, lf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // its own group, stopped as one
+	// Once the engine itself has exited, wait this long at most for its
+	// output to close. A child of the engine that outlives it would
+	// otherwise hold the log open and keep the engine looking alive.
+	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
 		lf.Close()
 		return nil, err
