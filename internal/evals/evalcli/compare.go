@@ -55,6 +55,9 @@ func runCompare(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		fmt.Fprintln(stderr, "songbird eval compare: --kind must be build, verify or research")
 		return exitUsage
 	}
+	if code := c.box(); code >= 0 {
+		return code
+	}
 	gcfg, err := gwconfig.Load(*gwPath, os.Getenv)
 	if err != nil {
 		return fail("gateway config: %v", err)

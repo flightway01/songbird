@@ -112,6 +112,19 @@ func (c *common) parse(args []string) int {
 			return exitUsage
 		}
 	}
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		fmt.Fprintf(c.stderr, "songbird %s: %v\n", c.fs.Name(), err)
+		return exitError
+	}
+	return -1
+}
+
+// box sets up the sandbox for the commands that run code. It is called after
+// a command has checked its own arguments, so a mistyped argument is reported
+// as that, on any system, and not as a missing sandbox. It returns an exit
+// code, or -1 to continue.
+func (c *common) box() int {
+	cfg := c.cfg
 	if c.needsBox {
 		if *c.unsafe {
 			fmt.Fprintln(c.stderr, "WARNING: --unsafe-no-sandbox: model-written code will run with your user's full access, "+
@@ -138,10 +151,6 @@ func (c *common) parse(args []string) int {
 		if !*c.unsafe && !cfg.Sandbox.AllowLoopback {
 			c.diagnose, _ = sandbox.New(sandbox.Options{AllowLoopback: true})
 		}
-	}
-	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
-		fmt.Fprintf(c.stderr, "songbird %s: %v\n", c.fs.Name(), err)
-		return exitError
 	}
 	return -1
 }
@@ -180,6 +189,9 @@ func (c *common) engine(r config.Repo, m tasks.Manifest) (*tasks.Engine, error) 
 func runBuild(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	c := newCommon("build", stderr, true)
 	if code := c.parse(args); code >= 0 {
+		return code
+	}
+	if code := c.box(); code >= 0 {
 		return code
 	}
 	for _, r := range c.repos() {
@@ -279,6 +291,9 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if *kind != "" && !slices.Contains(config.Kinds, *kind) {
 		fmt.Fprintln(stderr, "songbird eval run: --kind must be build, verify or research")
 		return exitUsage
+	}
+	if code := c.box(); code >= 0 {
+		return code
 	}
 	ep, _ := c.cfg.Endpoint(m.Endpoint)
 	key := ""
@@ -451,6 +466,9 @@ func runSelfcheck(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	c := newCommon("selfcheck", stderr, true)
 	limit := c.fs.Int("limit", 5, "tasks per repo and kind")
 	if code := c.parse(args); code >= 0 {
+		return code
+	}
+	if code := c.box(); code >= 0 {
 		return code
 	}
 	status := exitOK
