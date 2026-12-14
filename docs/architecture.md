@@ -1,8 +1,10 @@
 # Architecture
 
 Songbird is a self-hosted service that gives a company one endpoint for its AI coding tools. It tests every
-model the company can reach on the company's own code, then sends each request to a model that passed: on the
-company's own machines first, on a frontier model when they fall short. Every route has a recorded reason.
+model the company can reach on the company's own code, then sends each request to a model that passed: an
+open-weight model first, a frontier model when the open-weight models fall short. Every route has a recorded
+reason. An open-weight model is hosted for the company (by a provider, or on compute it rents) or runs on the
+company's own hardware behind an ordinary model server; own hardware is optional.
 
 Sections marked *planned* describe intent, not code. [roadmap.md](roadmap.md) says what exists.
 [decisions.md](decisions.md) says why things are the way they are.
@@ -10,36 +12,32 @@ Sections marked *planned* describe intent, not code. [roadmap.md](roadmap.md) sa
 ## Parts
 
 ```
-Company machines ── each runs the agent ── connects outward ──▶ Coordinator
-                                                                     │
-Dev tools ──▶ Gateway ───────────────────────────────────────────────┴──▶ pooled machines · rented · frontier
+Dev tools ──▶ Gateway ──▶ hosted open-weight · own hardware (optional) · frontier
                  ▲
-        Evals decide what the gateway routes where, and what the pool keeps loaded
+        Evals decide what the gateway routes where
 ```
 
 | Part | What it does | Phase |
 |---|---|---|
 | Gateway | The single endpoint dev tools call. Checks the key, picks a backend, relays, records why. | 1 |
-| Coordinator | Enrols machines an admin approves, tracks their health, decides which machine loads which model. | 2 |
-| Agent | Runs on each pooled machine. Reports hardware, fetches models from the company's store, serves them. | 2 |
 | Evals | Build checkable tasks from the company's repos and score every reachable model on them. | 3 |
-| Router | Turns eval results into routing and placement. | 4 |
+| Router | Turns eval results into routing. | 4 |
 | Console | Admin screens. | 6 |
 
-All server-side parts ship in one Go binary, `songbird`, with a subcommand per role.
+All server-side parts ship in one Go binary, `songbird`, with a subcommand per role. Phase 2, a compute pool
+of the company's machines, was removed on 14 Dec 2026 ([decisions.md](decisions.md), entry 16).
 
 ## Principles
 
 1. **Code stays inside.** Songbird runs in the customer's network. No prompt or completion is stored or logged
    unless the customer turns that on.
 2. **No silent switching.** Every response names the backend and model that answered, and why.
-3. **Evidence before preference.** A local model is used only where it passed on this company's code. Until
+3. **Evidence before preference.** An open-weight model is used only where it passed on this company's code. Until
    evals exist (Phase 3), routing follows a written policy and says so in the reason.
 4. **Route per task, not per message.** A decision should hold for a conversation.
-5. **Machines connect outward.** No inbound ports on laptops, no peer-to-peer.
-6. **Safe when left at defaults.** Listens on loopback, refuses plain HTTP on a network address, stores keys
+5. **Safe when left at defaults.** Listens on loopback, refuses plain HTTP on a network address, stores keys
    hashed, takes secrets by reference, logs the minimum.
-7. **Few dependencies.** Standard library first; every added module is listed in decisions.md.
+6. **Few dependencies.** Standard library first; every added module is listed in decisions.md.
 
 ## Repository layout
 
@@ -115,13 +113,23 @@ count the gateway estimated; `x-songbird-upstream-request-id` carries the backen
 
 | Kind | Talks to |
 |---|---|
-| `openai` | Any OpenAI-style endpoint: llama.cpp, Ollama, vLLM, a rented service, an endpoint the customer already runs |
+| `openai` | Any OpenAI-style endpoint: llama.cpp, Ollama, vLLM, a provider that hosts open-weight models, an endpoint the customer already runs |
 | `anthropic` | An Anthropic-style Messages endpoint |
-| `pool` *(planned, Phase 2)* | The coordinator's machines |
 
-Each backend has an id, a kind, a base URL, the models it serves, where it runs (`own`, `rented` or
-`frontier`), and an optional credential named by environment variable or file path. Backends come only from
-config; nothing in a client request can name a URL. A backend may also list `prices` per model
+Each backend has an id, a kind, a base URL, the models it serves, where it runs, and an optional credential
+named by environment variable or file path. Backends come only from config; nothing in a client request can
+name a URL. Where it runs is one of:
+
+| `where` | Meaning |
+|---|---|
+| `own` | An open-weight model on a model server the company runs on its own hardware. Optional. |
+| `hosted` | An open-weight model served for the company remotely, by a hosting provider or on compute it rents. |
+| `frontier` | A frontier model reached over its provider's API. |
+
+`hosted` was called `rented` before 14 Dec 2026; `rented` is now refused with a message to use `hosted`. All
+three are the same backend code; `where` sets defaults (image URLs, reasoning effort) and how reports and
+comparisons count cost and share. A `hosted` backend has been exercised only against a local model server and
+stand-ins, not against a real hosting provider. A backend may also list `prices` per model
 (`input_per_mtok`, `output_per_mtok`, per million tokens, never negative); the gateway does not use them to
 route, and `songbird eval compare` uses them to cost each way of answering. A model on an `own` backend with
 no price costs 0, and the comparison says so.
@@ -168,7 +176,7 @@ call at a time and holds the others (up to a bounded buffer) until the open call
 then sends them in order. Going over the buffer is an error. A backend error, whole or mid-stream, reaches the
 client with its status and message in the client's protocol.
 
-Images given by URL are refused toward backends with `where: own` or `rented` unless the backend's
+Images given by URL are refused toward backends with `where: own` or `hosted` unless the backend's
 `image_urls` is `allow` (the default only for `frontier`), because the backend would fetch any address a
 client names, inside the network included. The refusal is a 400 naming the field; inline image data is
 always allowed.
@@ -234,8 +242,8 @@ treated as a misconfiguration: it is refused and never followed, so a credential
 The reason is written for a person. Examples:
 
 - `rule "payments-build": no local model has passed build tasks in payments-api; using the frontier model`
-- `rule "default": local first by policy (no eval evidence yet)`
-- `rule "default": local backend gave no first byte within 120s; fell back to the frontier model`
+- `rule "default": open-weight first by policy (no eval evidence yet)`
+- `rule "default": hosted backend gave no first byte within 120s; fell back to the frontier model`
 
 ### API keys
 
@@ -256,7 +264,8 @@ until Phase 5 brings sign-on and roles.
 
 SQLite in the data directory, behind an interface. Migrations are embedded and applied at start. A new data
 directory is created 0700 and the database 0600. If they already exist with looser modes, `songbird serve`
-warns at startup and leaves them as they are.
+warns at startup and leaves them as they are. A data directory made before 14 Dec 2026 also holds the removed
+pool's tables (migration 10); they are left in place and never read, and that migration number is not reused.
 
 ### Configuration
 
@@ -344,10 +353,12 @@ backend and model have no price is listed as unpriced and left out of every tota
 ### Audit log
 
 Every admin action leaves one JSON line in `log.audit` (default `audit.jsonl` in the data directory, mode
-0600): keys created and revoked; machines invited, joined, approved and revoked; models added; the server
-starting (with a SHA-256 of the effective config, never its contents) and stopping; the routing table
-loaded at start (with the file's SHA-256). `model.removed` is in the vocabulary for when a remove command
-exists; there is none yet. The table is read only at start, so "reloaded" is a server start.
+0600): keys created and revoked; the server starting (with a SHA-256 of the effective config, never its
+contents) and stopping; the routing table loaded at start (with the file's SHA-256). The table is read only
+at start, so "reloaded" is a server start. Logs written before 14 Dec 2026 may also hold actions for the
+removed pool's machines, invites and model files (`machine.invited`, `machine.approved`, `machine.joined`,
+`machine.revoked`, `model.added`, `model.removed`); nothing writes them now, and such a log still verifies
+and lists.
 
 Each entry has a sequence number, a UTC time, an actor (`os_user` and the operating-system user for
 command-line actions; `system` for the server; the kind leaves room for a signed-in identity later), an
@@ -360,8 +371,7 @@ action itself, so the order of entries is the order of actions.
 If the entry cannot be written, the action does not happen: the log is checked (it opens for append and
 its last line is whole) before acting, and an action that fails writes nothing. If the append fails after
 the action, the command fails and says why; a key created in that window is revoked at once and never
-shown, and an invite whose token is never shown cannot be used. A server whose audit log cannot be written
-does not start, and a machine cannot join a coordinator that cannot audit the join.
+shown. A server whose audit log cannot be written does not start.
 
 `songbird audit verify` walks the chain and prints the head (sequence and hash) or the first line that
 breaks it: an edited line (its hash no longer matches), a removed, added or moved line (`prev` does not
@@ -371,100 +381,6 @@ This is tamper-evident, not tamper-proof. Anyone who can rewrite the whole file 
 and cutting lines off the end leaves a valid shorter chain. That is why the server logs the head hash
 (`audit log head`, with sequence and hash) at start and every hour: once the server log is shipped
 somewhere else, those lines are anchors that a rewritten or shortened audit log no longer matches.
-
-## Compute pool (Phase 2)
-
-The pool turns a company's laptops, workstations and GPU servers into one backend. One binary, two roles: the
-**coordinator** runs inside `songbird serve` when `pool.enabled` is set; the **agent** is `songbird agent run`
-on each machine. Code: `internal/pool/{wire,pki,coord,agent,standin}`.
-
-### Trust and enrolment
-
-- The coordinator owns a private certificate authority (ECDSA P-256, made on first start, key file 0600 in
-  `data_dir/pool`). Its agent-facing listener, `pool.listen`, is separate from the gateway's and always speaks
-  TLS 1.3 with a certificate from that authority. Agents never use the public trust store for it.
-- `songbird machines invite [--name N] [--approve] [--ttl 1h]` prints a join command: the coordinator address
-  (`pool.advertise`), a one-time token (stored as a SHA-256, single use, expiring) and the authority's pin.
-- `songbird agent join` checks the coordinator's chain against the pin before sending anything, makes its key
-  locally (it never leaves the machine) and sends the token with a signing request. It gets a client
-  certificate valid `pool.cert_ttl` (24 h) that names the machine id the coordinator chose, and renews at
-  half-life over mutual TLS with a fresh key. Its files are 0600.
-- A machine is pending until `songbird machines approve <id>`, unless its invite was pre-approved. Pending
-  machines may send heartbeats but get no work and no tunnels.
-- `songbird machines revoke <id>`: every handshake is checked against the registry, and a running coordinator
-  closes that machine's connections, open streams included, within a second.
-  The agent, refused at its next handshake, stops its engines at once, logs why (revoked, or certificate
-  expired) and how to re-enrol, and exits non-zero. A coordinator that is merely unreachable is different:
-  the agent keeps its models for `--unreachable-grace` (2 min), then unloads them and keeps trying with backoff.
-
-What this protects against: a stolen or replayed invite (single use, short-lived), a fake coordinator (pin), a
-lost or retired machine (revocation, 24 h certificates), a machine claiming another's identity (the id is in
-the certificate the coordinator signed). What it does not: an approved machine that answers dishonestly, or a
-compromised coordinator host.
-
-### Reaching a machine without inbound ports
-
-The agent dials out and opens several tunnels: an HTTP request the coordinator upgrades (`101`) and hijacks,
-after which the roles flip and the agent serves HTTP on that connection. To use a machine the coordinator
-takes one of its idle tunnels and writes an ordinary request down it; streamed answers come back as they are
-made. One request per tunnel at a time; the agent keeps four idle and opens more as they are taken, up to a
-cap. The coordinator checks every idle tunnel every `pool.tunnel_keepalive` (5 s) with a ping the agent
-answers itself, so a tunnel that died silently is dropped and replaced without a request finding it.
-
-On the agent, the only things reachable through a tunnel are that ping and a reverse proxy to the local
-engine for `POST /v1/chat/completions`, `/v1/completions` and `/v1/embeddings`. Only content type, accept and
-length headers reach the engine. A heartbeat every `pool.heartbeat_interval` carries status up and the
-desired models down; no heartbeat for `pool.machine_timeout` marks the machine offline.
-
-### Engine and models
-
-The agent runs llama.cpp's `llama-server` (on PATH or `--engine`), one process per loaded model, on loopback,
-health-checked, restarted with backoff, stopped when unloaded. Each engine runs in its own process group with
-a guard beside it (the same binary in a hidden mode) holding a pipe from the agent; if the agent dies, even by
-SIGKILL, the pipe closes and the guard stops the engine's group, and the agent's next start reaps any leftover; its output goes to a size-capped log file on
-the machine, never to the coordinator. `songbird models add <file> --name X` registers a file by size and
-SHA-256 and links it (never copies it) into the coordinator's store. Agents fetch over mutual TLS with resume
-and check the hash before use; fetched files are kept within `--cache-budget`, least recently used evicted
-first. `--seed-dir` points at pre-seeded files (air-gapped installs), used only when their hash matches.
-
-### Status and courtesy
-
-The heartbeat reports CPU, memory, accelerator where detectable, OS, free memory, loaded models and their
-state, requests in flight, and on macOS input idle time and battery. Everything a machine reports is
-untrusted: text is cut to a fixed character set and length on arrival, names and hashes must match fixed
-patterns, and nothing a machine chose reaches the route record or a response header.
-
-A `server` always serves. A `laptop` serves only when its person has been away `--idle-after` (5 min) and it
-is on mains; idle time it cannot read counts as busy. When the person returns it refuses new requests (the
-coordinator tries another machine), lets in-flight ones finish for up to `--drain-limit`, then unloads.
-
-### Placement and routing
-
-Each registered model has `min_replicas` to `max_replicas` and a `context` in tokens per request (default
-8192) in `pool.models`. The agent starts the engine with that context times its slot count, so every request
-gets the same context whatever the slots, and reports it per model. Placement needs memory for the file ×
-`pool.safety_factor` (weights and working buffers) plus the key/value cache: bytes per token, read from the
-model file's header (2 × layers × key/value heads × head width × 2 bytes), × context × slots. A context beyond
-what the model was trained for is cut to it. A prompt too long for the context is the request's fault: the
-engine's 400 becomes a "prompt too long for this model as served" error in the client's protocol, and the
-machine stays in service. Models go on approved, eligible machines with that memory free. A machine that leaves or stops being eligible loses its
-models, which are placed again. When requests wait longer than `pool.scale_up_wait`, one more replica goes on
-an idle machine; after `pool.scale_down_after` without such waits, one replica above the minimum is removed
-from a machine with nothing in flight, laptops first.
-
-A request goes to the ready machine with the fewest in flight (ties to the least recently used). When all are
-at their slot limit it waits up to `pool.queue_wait`. A machine that gives no answer header within
-`pool.answer_timeout`, breaks a connection or fails a keep-alive check is rested for `pool.cooldown`. A
-failure before the answer header is retried once on another machine; nothing has reached the client then.
-No ready machine is "unavailable", and the gateway's own fallback rule decides.
-
-### Gateway integration
-
-Backend kind `pool` speaks the OpenAI style. It is the same backend client as every other kind with the
-coordinator as its transport, so routing, translation, error handling, stream accounting and fallback are the
-gateway's own. The route record's `machine` field holds the coordinator-issued id of the machine that answered.
-
-Not done yet: the evals choosing what the pool keeps loaded, and running evals on idle machines.
 
 ## Evals and evidence-based routing (Phases 3 and 4, planned)
 

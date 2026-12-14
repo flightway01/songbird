@@ -89,9 +89,7 @@ On macOS the runner adds `sandbox-exec`:
   writes only inside the throwaway copy; no reads of the user's home directory except the toolchain and
   module cache.
 - **Also refused:** setuid programs such as `/bin/ps`. Tests that use them fail in the sandbox, and their
-  units are skipped. (This repo's `internal/pool/agent` reaping test used `ps`; it now checks the process
-  without it, and that package's units produce tasks with `allow_loopback`, since its tests start local
-  servers.)
+  units are skipped.
 - **Not guaranteed:** reads elsewhere on the machine (system files, other users' readable files) are
   allowed; CPU and memory are not limited; a process that leaves the process group can outlive the
   timeout; `sandbox-exec` is deprecated by Apple, though still shipped.
@@ -122,7 +120,7 @@ Linux isolation (namespaces or containers) is a later phase. Until then Linux ha
 Per repo × kind × model: tasks run, passed, pass rate with a 95% Wilson interval, median and 90th
 percentile model time, tokens.
 
-`songbird eval table` picks, per repo × kind, the first own or rented model in the configured order that
+`songbird eval table` picks, per repo × kind, the first own or hosted model in the configured order that
 ran at least `min_tasks` tasks, passed at least `pass_rate` of them with the interval's low end at least
 `lower_bound`, and has a median time within the kind's budget. Otherwise the frontier target. A model that
 passed nothing is never chosen. The evidence says what was measured, for example
@@ -172,7 +170,7 @@ When the routed answer came from the frontier target itself, the task is run onc
 Both arms are graded the same way. Per repo × kind and overall, the report gives tasks, each arm's pass rate
 with its Wilson interval, the paired counts (both passed, routed only, frontier only, neither), the
 difference in pass rate (routed minus frontier) with a 95% interval, median model time, tokens, cost each way
-and the saving, and the share of tasks served by own machines.
+and the saving, and the share of tasks served on own hardware (`where: own`).
 
 The two arms answer the same tasks, so the difference is paired. Its interval is Newcombe's hybrid score
 interval for paired proportions (1998, method 10): Wilson limits for each arm, combined through the phi

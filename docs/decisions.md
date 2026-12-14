@@ -92,3 +92,19 @@ reason.
 |---|---|---|
 | `go.yaml.in/yaml/v3` | Reading the config file strictly (unknown keys, duplicate keys and wrong types are errors, with line numbers) | The standard library has no YAML. This is the maintained continuation of `gopkg.in/yaml.v3` under the YAML organisation. |
 | `modernc.org/sqlite` | The SQLite store (decision 8) | The standard library has no database driver. Pure Go, so the binary still builds with `CGO_ENABLED=0`. Brings its own runtime modules (`modernc.org/libc` and others) as indirect dependencies. |
+
+## 16. The machine pool is removed (14 Dec 2026)
+
+The founder decided to remove the machine pool: the coordinator, the machine agents, `kind: pool` and the
+`agent`, `machines` and `models` commands. Routing targets are open-weight models, hosted for the company
+(`where: hosted`, by a provider or on compute it rents) or on the company's own hardware (`where: own`), plus
+a frontier model (`where: frontier`). All of them are ordinary backends reached over an OpenAI-style or
+Anthropic-style endpoint. Local hardware is optional.
+
+An earlier review judged the pool the least differentiated part of the product, and a company that wants
+models on its own hardware can still run them behind an ordinary model server.
+
+This replaces decisions 1, 5 and 6, and `songbird agent` in decision 4 no longer exists. The `where` value
+`rented` is renamed `hosted`. A config that still has `pool:` or `kind: pool` fails `songbird config check`
+with a message saying what to use instead; a data directory and an audit log from the earlier version still
+open and verify.

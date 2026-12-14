@@ -7,10 +7,10 @@ its code exists. Update the Status column as phases land.
 |---|---|---|---|
 | 0 | **Foundation:** one repository, tests, automatic checks, no secrets | A fresh copy builds and passes tests with one command | Done (12 Dec 2026) |
 | 1 | **Gateway:** endpoint, API keys, a logged reason per route | Existing coding tools work through it unchanged, under load | Shown with local and stand-in backends (13 Dec 2026); one check left: a real frontier service |
-| 2 | **Compute pool:** agent, coordinator, enrolment, model delivery, health | Several machines answer as one endpoint; unplugging one loses no other request; a laptop in use is left alone | In progress: merged (13 Dec 2026); the first two parts shown on one machine with several agent processes and with a real engine; not yet on separate machines, and the laptop behaviour is covered by tests only |
-| 3 | **Evals from real code**, run on the pool when idle | A repeatable eval on three real repos where a strong model clearly beats a weak one | In progress: engine merged (13 Dec 2026), with one-shot tasks and tool-use tasks; run on two repos, both our own; a strong model has not been scored (no frontier key) |
-| 4 | **Routing and placement on evidence** | On held-back tasks, routed traffic matches frontier-only quality at a measured lower cost | In progress. Done: a table written from real scores answers every request, with pooled evidence where it has no exact row; the gateway works out repo and task for an unchanged coding tool and keeps a conversation on one model; the held-back comparison runs; eval tasks exercise tool use, and the table decides on them by default. Left: that comparison against a real frontier model with real prices; placing models on machines from the same evidence |
-| 5 | **Company controls:** single sign-on, roles, budgets, audit log, rules for which machines may see which repos | A security reviewer's checklist passes | In progress (13 Dec 2026). Done: a usage and savings report from the route record; a hash-chained audit log of admin actions with a verify command. Left: single sign-on, roles, budgets, rules for which machines may see which repos |
+| 2 | **Compute pool:** agent, coordinator, enrolment, model delivery, health | Several machines answer as one endpoint; unplugging one loses no other request; a laptop in use is left alone | Removed (14 Dec 2026), see [decision 16](decisions.md). Before removal: merged (13 Dec 2026); the first two parts shown on one machine with several agent processes and with a real engine; never on separate machines, and the laptop behaviour covered by tests only |
+| 3 | **Evals from real code** | A repeatable eval on three real repos where a strong model clearly beats a weak one | In progress: engine merged (13 Dec 2026), with one-shot tasks and tool-use tasks; run on two repos, both our own; a strong model has not been scored (no frontier key) |
+| 4 | **Routing and placement on evidence** | On held-back tasks, routed traffic matches frontier-only quality at a measured lower cost | In progress. Done: a table written from real scores answers every request, with pooled evidence where it has no exact row; the gateway works out repo and task for an unchanged coding tool and keeps a conversation on one model; the held-back comparison runs; eval tasks exercise tool use, and the table decides on them by default. Left: that comparison against a real frontier model with real prices. (Placing models on pool machines from the same evidence was dropped with the pool.) |
+| 5 | **Company controls:** single sign-on, roles, budgets, audit log, rules for which backends may see which repos | A security reviewer's checklist passes | In progress (13 Dec 2026). Done: a usage and savings report from the route record; a hash-chained audit log of admin actions with a verify command. Left: single sign-on, roles, budgets, rules for which backends may see which repos |
 | 6 | **Made to sell:** admin console, signed installers, rollout through device-management tools, licence keys, offline install, docs | An outsider installs it from the docs alone | Not started |
 | 7 | **Pilot** | The pilot team keeps using it | Not started |
 
@@ -30,7 +30,14 @@ gateway work they touch has landed.
 ## What has been shown so far
 
 All of this was run on one laptop on 13 Dec 2026. There is no frontier key on that machine, so the
-"frontier" in these runs is a stand-in: a second local model behind the frontier backend.
+"frontier" in these runs is a stand-in: a second local model behind the frontier backend. The machine pool
+was removed on 14 Dec 2026 ([decision 16](decisions.md)); the results below marked *from the removed pool*
+are kept as a record and no longer describe the product.
+
+Routing targets are now open-weight models, hosted (`where: hosted`) or on the company's own hardware
+(`where: own`, optional), plus a frontier model. A `hosted` backend is the same code path as any
+OpenAI-style backend. It has been exercised only against a local model server and stand-ins, not against
+a real hosting provider.
 
 - **Coding tools through the gateway.** Both official client libraries pass 24 of 24 cases in pass-through
   and in translation. A real coding tool completed a tool loop through the gateway against a local model,
@@ -53,19 +60,20 @@ All of this was run on one laptop on 13 Dec 2026. There is no frontier key on th
   A request with no repo or task, or for a repo the table has not seen, fell back to the written rule.
   (That table was written from the one-shot scores; on tool-use scores it no longer keeps research on
   the company's own machine.)
-- **The pool as the own-machines target.** One agent served the same model file through a real engine; a
-  research request was answered by that machine and the route record names it.
-- **Several machines as one endpoint.** With three agent processes and a stand-in engine, 30 concurrent
-  requests spread across all three; killing one machine cut off only the requests in flight on it.
+- **The pool as the own-machines target** *(from the removed pool)*. One agent served the same model file
+  through a real engine; a research request was answered by that machine and the route record named it.
+- **Several machines as one endpoint** *(from the removed pool)*. With three agent processes and a
+  stand-in engine, 30 concurrent requests spread across all three; killing one machine cut off only the
+  requests in flight on it.
 
 - **The gateway under load.** Against a stand-in backend on the same laptop, 100, 500 and 1,000 streamed
   requests at once all completed, half of them translated between the two API styles. The gateway added a
   median of 1 to 2 ms to the first byte at 100 at once and 10 to 85 ms at 500 and 1,000 (two runs, which
   disagree: client, gateway and backend share the machine), and used 40 to 180 MB of memory.
-- **A machine that is killed, revoked or sent too long a prompt.** With a real engine: killing the agent
-  hard took its engine with it within 1.5 seconds; a revoked machine stopped its engine and exited within
-  a second; a prompt too long for the model as served got a clear refusal in the client's own protocol
-  and the machine kept serving.
+- **A machine that is killed, revoked or sent too long a prompt** *(from the removed pool)*. With a real
+  engine: killing the agent hard took its engine with it within 1.5 seconds; a revoked machine stopped
+  its engine and exited within a second; a prompt too long for the model as served got a clear refusal in
+  the client's own protocol and the machine kept serving.
 
 - **An unchanged coding tool, routed by its context.** A real coding tool was run in a folder named after
   a repo the table knows, with no Songbird headers. The gateway found the repo from the working folder in
@@ -104,16 +112,16 @@ All of this was run on one laptop on 13 Dec 2026. There is no frontier key on th
   was made. One limit: lines removed from the end leave a valid, shorter chain, so that is caught only
   by comparing against the head hash the server logs at start and every hour.
 
-What these runs do not show: separate machines, a real frontier model, real prices, or a third-party
-repository. The comparison above shows the measurement working; with a stand-in for the frontier it does
-not meet the bar Phase 4 is judged by.
+What these runs do not show: a real hosting provider, a real frontier model, real prices, or a third-party
+repository (nor, while the pool existed, separate machines). The comparison above shows the measurement
+working; with a stand-in for the frontier it does not meet the bar Phase 4 is judged by.
 
 What the runs taught:
 
-- **How a model is served changes its score.** Served by the pool with four request slots sharing a
-  4,096-token context, the same model failed 13 of 49 research tasks that it could answer when served with
-  the full context, because those prompts no longer fitted. Evidence has to be measured through the path
-  that will serve the traffic. Context is now a setting of each pool model (8,192 tokens per request by
+- **How a model is served changes its score** *(from the removed pool)*. Served by the pool with four
+  request slots sharing a 4,096-token context, the same model failed 13 of 49 research tasks that it could
+  answer when served with the full context, because those prompts no longer fitted. Evidence has to be measured through the path
+  that will serve the traffic. Context then became a setting of each pool model (8,192 tokens per request by
   default); with it, the same tasks scored 20 of 22 and 24 of 27 through the pool, the same as when the
   model is served directly.
 - **A cut-off answer is not a wrong answer.** A larger local model (9 billion parameters) scored 3 of 20
@@ -150,7 +158,8 @@ SOC 2, support cover, and code-signing certificates for the installers.
 
 ## Needed along the way
 
-- **Hardware for pool testing (Phase 2):** at least two machines, one with a real GPU if possible.
+- **An account with a provider that hosts open-weight models:** until one is used, `hosted` backends are
+  tested against a local model server and stand-ins only, and every document that mentions them must say so.
 - **A frontier-model key or sign-in (Phases 1 and 4):** until one is available, the frontier leg is tested
   against a stand-in only, and every document that mentions it must say so.
 - **Docker (Phase 3):** for sealed eval containers.
