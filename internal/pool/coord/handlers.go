@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/flightway01/songbird/internal/audit"
 	"github.com/flightway01/songbird/internal/pool/wire"
 	"github.com/flightway01/songbird/internal/store"
 )
@@ -126,8 +127,19 @@ func (c *Coordinator) join(w http.ResponseWriter, r *http.Request) {
 	if inv.Approve {
 		rec.Status, rec.Approved = store.MachineApproved, now
 	}
-	if err := c.st.CreateMachine(r.Context(), rec); err != nil {
-		c.log.Error("pool: join failed", "error", err)
+	create := func() (audit.Target, error) { return audit.Target{}, c.st.CreateMachine(r.Context(), rec) }
+	var err2 error
+	if c.audit != nil {
+		_, err2 = c.audit.Do(audit.System(), audit.MachineJoined, audit.Target{Kind: "machine", ID: id, Name: name, Detail: rec.Status}, create)
+	} else {
+		_, err2 = create()
+	}
+	if err2 != nil {
+		c.log.Error("pool: join failed", "error", err2)
+		if errors.Is(err2, audit.ErrNoAudit) {
+			deny(w, http.StatusServiceUnavailable, "the coordinator cannot write its audit log")
+			return
+		}
 		deny(w, http.StatusInternalServerError, "storage error")
 		return
 	}

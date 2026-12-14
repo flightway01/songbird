@@ -30,6 +30,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/flightway01/songbird/internal/audit"
 	"github.com/flightway01/songbird/internal/config"
 	"github.com/flightway01/songbird/internal/pool/pki"
 	"github.com/flightway01/songbird/internal/pool/wire"
@@ -52,17 +53,21 @@ type Options struct {
 	DataDir string // the gateway's data_dir; the authority goes in DataDir/pool
 	Logger  *slog.Logger
 	Now     func() time.Time
+	// Audit, when set, records each machine that joins; a join that cannot
+	// be audited is refused.
+	Audit *audit.Log
 	// Listener, when set, is used instead of listening on Config.Listen.
 	Listener net.Listener
 }
 
 // Coordinator is the running pool.
 type Coordinator struct {
-	cfg config.Pool
-	st  store.PoolStore
-	ca  *pki.CA
-	log *slog.Logger
-	now func() time.Time
+	cfg   config.Pool
+	st    store.PoolStore
+	ca    *pki.CA
+	log   *slog.Logger
+	now   func() time.Time
+	audit *audit.Log
 
 	srv *http.Server
 	ln  net.Listener
@@ -80,7 +85,7 @@ type Coordinator struct {
 	waiting  map[string]map[*int]time.Time
 	longWait map[string]time.Time // last time a request for a model waited past scale_up_wait
 	lastBusy map[string]time.Time // start of each model's current quiet period
-	shortLog map[string]time.Time // last "below min_replicas" warning per model
+	shortLog map[string]time.Time // last "below min_replicas" warning per model and reason
 	closed   bool
 
 	retries atomic.Int64
@@ -118,7 +123,7 @@ func Start(ctx context.Context, o Options) (*Coordinator, error) {
 		return nil, fmt.Errorf("pool authority: %w", err)
 	}
 	c := &Coordinator{
-		cfg: o.Config, st: o.Store, ca: ca, log: o.Logger, now: o.Now,
+		cfg: o.Config, st: o.Store, ca: ca, log: o.Logger, now: o.Now, audit: o.Audit,
 		machines: map[string]*machine{}, models: map[string]store.Model{}, conns: map[net.Conn]string{},
 		wake: make(chan struct{}), waiting: map[string]map[*int]time.Time{}, shapes: map[string]modelShape{}, longWait: map[string]time.Time{}, lastBusy: map[string]time.Time{}, shortLog: map[string]time.Time{},
 	}

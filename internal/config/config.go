@@ -18,6 +18,7 @@
 package config
 
 import (
+	"path/filepath"
 	"time"
 )
 
@@ -157,6 +158,21 @@ type Log struct {
 	// written: "refuse" (default) answers new requests 503 and reports not
 	// ready; "continue" serves them unrecorded and logs how many.
 	OnRecordFailure string `yaml:"on_record_failure"`
+	// Audit is the audit log of admin actions; empty means audit.jsonl in
+	// the data directory.
+	Audit string `yaml:"audit"`
+}
+
+// AuditFile is the default audit log name inside the data directory.
+const AuditFile = "audit.jsonl"
+
+// AuditPath is where the audit log is: log.audit, or audit.jsonl in the
+// data directory.
+func (c *Config) AuditPath() string {
+	if c.Log.Audit != "" {
+		return c.Log.Audit
+	}
+	return filepath.Join(c.DataDir, AuditFile)
 }
 
 // What to do when the route record cannot be written.

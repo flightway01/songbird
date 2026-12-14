@@ -14,6 +14,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/flightway01/songbird/internal/audit"
 	"github.com/flightway01/songbird/internal/config"
 	"github.com/flightway01/songbird/internal/gateway"
 	"github.com/flightway01/songbird/internal/pool/agent"
@@ -118,6 +119,13 @@ func runMachines(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	}
 	defer st.Close()
 	now := time.Now()
+	var al *audit.Log
+	if sub != "list" {
+		if al, err = audit.Open(cfg.AuditPath()); err != nil {
+			fmt.Fprintf(stderr, "songbird machines %s: refused, %v\n", sub, err)
+			return ExitError
+		}
+	}
 	switch sub {
 	case "invite":
 		if *ttl <= 0 {
@@ -133,8 +141,18 @@ func runMachines(ctx context.Context, args []string, stdout, stderr io.Writer) i
 			fmt.Fprintf(stderr, "songbird machines invite: %v\n", err)
 			return ExitError
 		}
-		token, err := coord.CreateInvite(ctx, st, *name, *approve, *ttl, now)
+		var token string
+		detail := "pending_on_join"
+		if *approve {
+			detail = "approved_on_join"
+		}
+		_, err = al.Do(audit.OSUser(), audit.MachineInvited, audit.Target{Kind: "invite", Name: *name, Detail: detail}, func() (audit.Target, error) {
+			var err error
+			token, err = coord.CreateInvite(ctx, st, *name, *approve, *ttl, now)
+			return audit.Target{}, err
+		})
 		if err != nil {
+			// An invite whose token is never shown cannot be used.
 			fmt.Fprintf(stderr, "songbird machines invite: %v\n", err)
 			return ExitError
 		}
@@ -158,7 +176,14 @@ func runMachines(ctx context.Context, args []string, stdout, stderr io.Writer) i
 			fmt.Fprintf(stderr, "songbird machines %s: %q is not a machine id\n", sub, id)
 			return ExitUsage
 		}
-		switch err := st.SetMachineStatus(ctx, id, status, now); {
+		action := audit.MachineApproved
+		if sub == "revoke" {
+			action = audit.MachineRevoked
+		}
+		_, err := al.Do(audit.OSUser(), action, audit.Target{Kind: "machine", ID: id}, func() (audit.Target, error) {
+			return audit.Target{}, st.SetMachineStatus(ctx, id, status, now)
+		})
+		switch {
 		case errors.Is(err, store.ErrNotFound):
 			fmt.Fprintf(stderr, "songbird machines %s: no machine with id %s\n", sub, id)
 			return ExitError
@@ -259,7 +284,17 @@ func runModels(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	}
 	defer st.Close()
 	if sub == "add" {
-		m, err := coord.AddModel(ctx, st, cfg.DataDir, pos[0], *name, time.Now())
+		al, err := audit.Open(cfg.AuditPath())
+		if err != nil {
+			fmt.Fprintf(stderr, "songbird models add: refused, %v\n", err)
+			return ExitError
+		}
+		var m store.Model
+		_, err = al.Do(audit.OSUser(), audit.ModelAdded, audit.Target{}, func() (audit.Target, error) {
+			var err error
+			m, err = coord.AddModel(ctx, st, cfg.DataDir, pos[0], *name, time.Now())
+			return audit.Target{Kind: "model", Name: m.Name, SHA256: m.SHA256}, err
+		})
 		if err != nil {
 			fmt.Fprintf(stderr, "songbird models add: %v\n", err)
 			return ExitError

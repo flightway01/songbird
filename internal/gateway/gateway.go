@@ -18,9 +18,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"path/filepath"
 	"sync/atomic"
 	"time"
 
+	"github.com/flightway01/songbird/internal/audit"
 	"github.com/flightway01/songbird/internal/backend"
 	"github.com/flightway01/songbird/internal/config"
 	"github.com/flightway01/songbird/internal/gateway/apierr"
@@ -361,6 +363,15 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
 		return err
 	}
 	defer st.Close()
+	al, err := startAudit(ctx, cfg, logger)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if _, err := al.Append(audit.System(), audit.ServerStopped, audit.Target{}); err != nil {
+			logger.Error("could not write the audit log at shutdown", "error", err)
+		}
+	}()
 	recs, err := record.Open(cfg.Log.RouteRecord)
 	if err != nil {
 		return fmt.Errorf("open route record: %w", err)
@@ -370,7 +381,16 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	poolRT, stopPool, err := startPool(ctx, cfg, st, logger)
+	if cfg.Routing.TableFile != "" {
+		sum, err := audit.FileSHA256(cfg.Routing.TableFile)
+		if err == nil {
+			_, err = al.Append(audit.System(), audit.RoutingTableLoad, audit.Target{Kind: "routing_table", Name: filepath.Base(cfg.Routing.TableFile), SHA256: sum})
+		}
+		if err != nil {
+			return fmt.Errorf("audit the routing table: %w", err)
+		}
+	}
+	poolRT, stopPool, err := startPool(ctx, cfg, st, logger, al)
 	if err != nil {
 		return err
 	}

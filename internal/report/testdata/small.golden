@@ -1,0 +1,73 @@
+Songbird usage report
+=====================
+Period:   2026-12-01T09:00:00Z to 2026-12-02T10:00:00Z (25.0 hours)
+Requests: 7 (2 errors)
+Lines that are not route records, skipped: 1 (first at small.jsonl:6)
+
+Where requests went
+                requests  share  errors  tokens in  of which cached  cache writes  tokens out
+  own                  4  57.1%       1     22,100           18,000             0       1,210
+  (not routed)         1  14.3%       1          0                0             0           0
+  frontier             1  14.3%       0     20,000                0         5,000       2,000
+  rented               1  14.3%       0      5,000                0             0       1,000
+
+By team
+       requests  share  errors  tokens in  of which cached  cache writes  tokens out
+  pay         3  42.9%       1     22,000           18,000             0       1,200
+  web         3  42.9%       1     25,000                0         5,000       3,000
+  ops         1  14.3%       0        100                0             0          10
+
+By repo
+             requests  share  errors  tokens in  of which cached  cache writes  tokens out
+  payments          3  42.9%       1     22,000           18,000             0       1,200
+  (no repo)         2  28.6%       1        100                0             0          10
+  web               2  28.6%       0     25,000                0         5,000       3,000
+
+By task (and how the task was known: header, rule)
+                   requests  share  errors  tokens in  of which cached  cache writes  tokens out
+  unknown                 4  57.1%       2      5,100                0             0       1,010
+  research (rule)         2  28.6%       0     22,000           18,000             0       1,200
+  build (header)          1  14.3%       0     20,000                0         5,000       2,000
+
+By backend and model
+                requests  share  errors  tokens in  of which cached  cache writes  tokens out
+  local/small          3  42.9%       1     22,000           18,000             0       1,200
+  frontier/big         1  14.3%       0     20,000                0         5,000       2,000
+  gone/old             1  14.3%       0        100                0             0          10
+  rented/mid           1  14.3%       0      5,000                0             0       1,000
+
+Speed, per where (ms; percentiles are within ±2%)
+            requests  first byte p50  first byte p95  total p50  total p95
+  own              4             100             122        501       2405
+  frontier         1             902             902       9125       9125
+  rented           1             301             301       3043       3043
+
+Errors by class
+  auth_invalid         1
+  backend_unavailable  1
+
+Routing table rows that answered
+  any_repo_task  2
+
+Rules that answered
+  default  6
+
+Conversations
+  started                  2
+  kept on their model      1
+  moved to another model   1
+  requests that fell back  1
+
+Cost (costs are in the currency of backends[].prices, per million tokens)
+                requests   spend  at reference
+  frontier/big         1  0.0900        0.1500
+  rented/mid           1  0.0040        0.0500
+  local/small          2  0.0000        0.1400
+  total                4  0.0940        0.3400
+  Unpriced, in no total (requests: 1): gone/old (1)
+
+Against one reference model, frontier/bigger, for the same priced requests:
+  at the reference   0.3400
+  actual spend       0.0940
+  saved              0.2460 (72%)
+  Note: the reference cost prices the same token counts at the reference model's prices; it is an estimate, because models count tokens differently. Cached input tokens are priced at the full input price.

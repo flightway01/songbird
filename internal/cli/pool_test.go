@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/flightway01/songbird/internal/audit"
 	"github.com/flightway01/songbird/internal/config"
 	"github.com/flightway01/songbird/internal/pool/agent"
 	"github.com/flightway01/songbird/internal/pool/coord"
@@ -72,7 +73,11 @@ backends:
 		t.Fatal(err)
 	}
 	defer st.Close()
-	co, err := coord.Start(context.Background(), coord.Options{Config: cfg.Pool, Store: st, DataDir: cfg.DataDir})
+	al, err := audit.Open(cfg.AuditPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	co, err := coord.Start(context.Background(), coord.Options{Config: cfg.Pool, Store: st, DataDir: cfg.DataDir, Audit: al})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,6 +110,26 @@ backends:
 	}
 	if code, _, _ := prun(t, "machines", "revoke", "nonsense", "--config", cfgPath); code != ExitUsage {
 		t.Error("bad id")
+	}
+	// Every pool action is in the audit log, by id and name, and the
+	// invite token is not.
+	data, _ := os.ReadFile(cfg.AuditPath())
+	token := ""
+	for i, f := range joinArgs {
+		if f == "--token" {
+			token = joinArgs[i+1]
+		}
+	}
+	for _, want := range []string{"model.added", "machine.invited", "machine.joined", "machine.approved", "machine.revoked", id} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("audit log lacks %s:\n%s", want, data)
+		}
+	}
+	if token == "" || strings.Contains(string(data), token) {
+		t.Errorf("token %q in the audit log", token)
+	}
+	if code, out, _ := prun(t, "audit", "verify", "--config", cfgPath); code != 0 || !strings.Contains(out, "ok: 5 entries") {
+		t.Errorf("verify: %d %s", code, out)
 	}
 	// The same token cannot be used twice.
 	joinArgs[len(joinArgs)-1] = filepath.Join(dir, "agent2")

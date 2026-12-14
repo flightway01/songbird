@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"github.com/flightway01/songbird/internal/audit"
 	"github.com/flightway01/songbird/internal/config"
 	"github.com/flightway01/songbird/internal/gateway"
 	"github.com/flightway01/songbird/internal/keys"
@@ -178,12 +180,13 @@ func runKeys(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	dir := *dataDir
+	auditPath := filepath.Join(dir, config.AuditFile)
 	if dir == "" {
 		cfg, ok := loadConfig("keys "+sub, *cfgPath, stderr)
 		if !ok {
 			return ExitError
 		}
-		dir = cfg.DataDir
+		dir, auditPath = cfg.DataDir, cfg.AuditPath()
 	} else if *cfgPath != "" {
 		fmt.Fprintln(stderr, "songbird keys: give --config or --data-dir, not both")
 		return ExitUsage
@@ -194,18 +197,21 @@ func runKeys(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return ExitError
 	}
 	defer st.Close()
-
-	switch sub {
-	case "create":
-		return keysCreate(ctx, st, keys.CreateParams{Name: *name, Team: *team, DefaultRepo: *repo, RepoLocked: *repoLocked}, *expires, stdout, stderr)
-	case "list":
+	if sub == "list" {
 		return keysList(ctx, st, *asJSON, stdout, stderr)
-	default:
-		return keysRevoke(ctx, st, pos[0], stdout, stderr)
 	}
+	al, err := audit.Open(auditPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "songbird keys %s: refused, %v\n", sub, err)
+		return ExitError
+	}
+	if sub == "create" {
+		return keysCreate(ctx, st, al, keys.CreateParams{Name: *name, Team: *team, DefaultRepo: *repo, RepoLocked: *repoLocked}, *expires, stdout, stderr)
+	}
+	return keysRevoke(ctx, st, al, pos[0], stdout, stderr)
 }
 
-func keysCreate(ctx context.Context, st store.Store, p keys.CreateParams, expires string, stdout, stderr io.Writer) int {
+func keysCreate(ctx context.Context, st store.Store, al *audit.Log, p keys.CreateParams, expires string, stdout, stderr io.Writer) int {
 	if strings.TrimSpace(p.Name) == "" {
 		fmt.Fprintln(stderr, "songbird keys create: --name is required")
 		return ExitUsage
@@ -216,7 +222,19 @@ func keysCreate(ctx context.Context, st store.Store, p keys.CreateParams, expire
 		return ExitUsage
 	}
 	p.TTL = ttl
-	full, k, err := keys.Create(ctx, st, p, time.Now())
+	var full string
+	var k keys.Key
+	_, err = al.Do(audit.OSUser(), audit.KeyCreated, audit.Target{}, func() (audit.Target, error) {
+		var err error
+		full, k, err = keys.Create(ctx, st, p, time.Now())
+		return audit.Target{Kind: "key", ID: k.ID, Name: p.Name}, err
+	})
+	if errors.Is(err, audit.ErrNoAudit) && k.ID != "" {
+		// Created but not audited: revoke it and never show it.
+		st.RevokeKey(ctx, k.ID, time.Now())
+		fmt.Fprintf(stderr, "songbird keys create: refused, %v (key %s was revoked again)\n", err, k.ID)
+		return ExitError
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "songbird keys create: %v\n", err)
 		return ExitError
@@ -288,7 +306,7 @@ func keysList(ctx context.Context, st store.Store, asJSON bool, stdout, stderr i
 	return ExitOK
 }
 
-func keysRevoke(ctx context.Context, st store.Store, id string, stdout, stderr io.Writer) int {
+func keysRevoke(ctx context.Context, st store.Store, al *audit.Log, id string, stdout, stderr io.Writer) int {
 	if strings.HasPrefix(id, keys.Prefix) {
 		fmt.Fprintln(stderr, "songbird keys revoke: pass the key id (from `songbird keys list`), not the whole key")
 		return ExitUsage
@@ -297,7 +315,10 @@ func keysRevoke(ctx context.Context, st store.Store, id string, stdout, stderr i
 		fmt.Fprintf(stderr, "songbird keys revoke: %q is not a key id\n", id)
 		return ExitUsage
 	}
-	if err := st.RevokeKey(ctx, id, time.Now()); err != nil {
+	_, err := al.Do(audit.OSUser(), audit.KeyRevoked, audit.Target{Kind: "key", ID: id}, func() (audit.Target, error) {
+		return audit.Target{}, st.RevokeKey(ctx, id, time.Now())
+	})
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			fmt.Fprintf(stderr, "songbird keys revoke: no key with id %s\n", id)
 			return ExitError

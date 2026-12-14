@@ -55,6 +55,8 @@ All server-side parts ship in one Go binary, `songbird`, with a subcommand per r
 | `internal/translate` | Conversion between the two protocols, requests, responses and streams |
 | `internal/routing` | Policy, routing table, decisions and reasons |
 | `internal/record` | The per-request route record |
+| `internal/report` | `songbird report`: usage, speed and cost read from the route record |
+| `internal/audit` | The hash-chained audit log of admin actions |
 | `docs/` | This file, the roadmap, decisions |
 | `prototype/` | The first single-laptop version and its real run. Reference only. |
 | `site/` | The public one-page site |
@@ -316,6 +318,59 @@ a refusal sent back to the client may name its own field while the record's reas
 asked for, the repo hint and the path of an unknown endpoint are recorded, clipped. Every string in a record
 is clipped once more on the way out. Health checks are not
 recorded either, so probes do not flood the log.
+
+### Usage and cost report
+
+`songbird report` reads the route record, nothing else, and says what happened and what it cost. Input is
+`log.route_record` from `--config`, or one or more `--file` (`-` is standard input). It reads as a stream:
+memory holds totals, fixed-bucket histograms and at most 1,000 groups per section (more are summed as
+`(other)`), whatever the size of the input. A line that is not a route record (or is over 1 MB) is counted
+and its position shown; it never stops the report. Filters: `--since` and `--until` (a duration back from
+now such as `7d`, or a time), `--team`, `--repo`. `--format text|json`.
+
+Sections: the period and request count; requests, share, errors and tokens (input, of which cached, cache
+writes, output) by `where`, team, repo, task (with how the task was known) and backend/model; errors by
+class; time to first byte and total time, median and 95th percentile, per `where`; routing table rows and
+rules that answered, conversations started, kept and moved, and requests that fell back.
+
+Percentiles come from log-spaced buckets 4% wide, reported at each bucket's geometric middle: within ±2% of
+the true value. Cost is spend per backend and model at `backends[].prices` (own backends cost 0 unless
+priced), set against one reference model: `--reference backend/model`, by default the frontier model with
+the highest output price. The reference figure prices the *same token counts* at the reference's prices.
+It is an estimate, because models count tokens differently, and the report says so. Cached input tokens are
+priced at the full input price, so savings from caching are not counted for either side. A request whose
+backend and model have no price is listed as unpriced and left out of every total, never counted as 0.
+
+### Audit log
+
+Every admin action leaves one JSON line in `log.audit` (default `audit.jsonl` in the data directory, mode
+0600): keys created and revoked; machines invited, joined, approved and revoked; models added; the server
+starting (with a SHA-256 of the effective config, never its contents) and stopping; the routing table
+loaded at start (with the file's SHA-256). `model.removed` is in the vocabulary for when a remove command
+exists; there is none yet. The table is read only at start, so "reloaded" is a server start.
+
+Each entry has a sequence number, a UTC time, an actor (`os_user` and the operating-system user for
+command-line actions; `system` for the server; the kind leaves room for a signed-in identity later), an
+action from a fixed list, a target as kinds, ids, names and hashes only (never a key, an invite token or
+any other secret), the previous entry's hash, and its own hash: SHA-256 over the entry's canonical JSON
+without the hash. The first entry's `prev` is 64 zeros. Lines are appended under an exclusive file lock,
+because the server and command-line commands write from different processes; the lock is held across the
+action itself, so the order of entries is the order of actions.
+
+If the entry cannot be written, the action does not happen: the log is checked (it opens for append and
+its last line is whole) before acting, and an action that fails writes nothing. If the append fails after
+the action, the command fails and says why; a key created in that window is revoked at once and never
+shown, and an invite whose token is never shown cannot be used. A server whose audit log cannot be written
+does not start, and a machine cannot join a coordinator that cannot audit the join.
+
+`songbird audit verify` walks the chain and prints the head (sequence and hash) or the first line that
+breaks it: an edited line (its hash no longer matches), a removed, added or moved line (`prev` does not
+match), or a sequence gap. `songbird audit list` prints entries, filtered by `--since` and `--action`.
+
+This is tamper-evident, not tamper-proof. Anyone who can rewrite the whole file can rewrite the whole chain,
+and cutting lines off the end leaves a valid shorter chain. That is why the server logs the head hash
+(`audit log head`, with sequence and hash) at start and every hour: once the server log is shipped
+somewhere else, those lines are anchors that a rewritten or shortened audit log no longer matches.
 
 ## Compute pool (Phase 2)
 

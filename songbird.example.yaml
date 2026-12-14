@@ -48,6 +48,16 @@ log:
   # The failure is logged once, the recovery once (with how many records
   # were written late and how many lost). No restart needed.
   on_record_failure: refuse
+  # `songbird report --config this-file` reads the route record (when it is a
+  # file; with stdout, save it and pass --file) and prices it with
+  # backends[].prices below.
+  #
+  # The audit log: one hash-chained JSON line per admin action (keys, machines,
+  # models, server start and stop, routing table loaded). Empty means
+  # audit.jsonl in data_dir. If it cannot be written, admin actions are refused
+  # and the server does not start. Check it with `songbird audit verify`; the
+  # server logs its head hash at start and hourly as anchors.
+  audit: ""
 
 limits:
   max_body_bytes: 33554432          # 32 MB; larger requests get 413

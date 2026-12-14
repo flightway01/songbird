@@ -181,6 +181,7 @@ func (c *Config) resolvePaths(dir string) {
 	if c.Log.RouteRecord != "stdout" {
 		abs(&c.Log.RouteRecord)
 	}
+	abs(&c.Log.Audit)
 	abs(&c.Server.TLS.CertFile)
 	abs(&c.Server.TLS.KeyFile)
 	abs(&c.Routing.TableFile)
